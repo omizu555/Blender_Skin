@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 4
+VERSION = 7
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -181,6 +181,12 @@ class Graph:
 
     def offset(self, v, o):
         return self.vmath("ADD", v, o)
+
+    def rotate(self, v, euler):
+        n = self.node("ShaderNodeVectorRotate", rotation_type="EULER_XYZ")
+        self.put(n.inputs["Vector"], v)
+        self.put(n.inputs["Rotation"], euler)
+        return n.outputs[0]
 
     def sep(self, v):
         n = self.node("ShaderNodeSeparateXYZ")
@@ -381,24 +387,34 @@ def build_group(name=GROUP):
 
     # ---- 凹凸(高さ mm)----
     G.section("凹凸")
-    pore_zone = G.clamp01(G.sub(G.add(0.5, G.mul(nose, 0.7), G.mul(cheek, 0.4), G.mul(forehead, 0.25), G.mul(chin, 0.25)),
-                                G.add(lips, G.mul(eye, 0.8), nail)))
-    vp = G.voronoi(P, G.div(1.25, G.inp("Pore Size")))
-    pit = G.smooth(vp.outputs["Distance"], 0.26, 0.04)
-    pr, _pg, _pb = G.sep(vp.outputs["Color"])
-    pore = G.mul(pit, pore_zone, G.madd(pr, 0.65, 0.35))
-    h_pore = G.mul(pore, G.inp("Pores"), -0.09)
+    # 毛穴: 0.75 mm の升目に 1 つ。出る升目は乱数で 4〜9 割(場所で変わる)、半径も乱数(0.08〜0.2 mm)。
+    # 鼻・頬の内側・額・顎で深く多い。全部の升目に同じ大きさで置くと「等間隔の粒」に見えた(確かめ役 b0)
+    pore_zone = G.clamp01(G.sub(G.add(0.55, G.mul(nose, 0.6), G.mul(cheek, 0.35), G.mul(forehead, 0.25),
+                                      G.mul(chin, 0.3)), G.add(lips, G.mul(eye, 0.7), nail)))
+    vp = G.voronoi(P, G.div(1.33, G.inp("Pore Size")))
+    pr, pg, _pb = G.sep(vp.outputs["Color"])
+    prad = G.madd(pr, 0.18, 0.12)
+    pit = G.smooth(vp.outputs["Distance"], prad, G.mul(prad, 0.15))
+    ppresent = G.smooth(pg, G.madd(pore_zone, 0.5, 0.4), G.madd(pore_zone, 0.5, 0.3))
+    pore = G.mul(pit, ppresent, G.madd(pore_zone, 0.6, 0.4))
+    h_pore = G.mul(pore, G.inp("Pores"), -0.12)
 
-    # きめ: 丘のでこぼこ(0.9 mm の雑音)、細かい粒(0.16 mm)、浅い皮溝(0.5 mm の升目の縁。雑音で途切れさせる)。
-    # 升目の縁を細い線のまま深く彫ると、照りの中で干上がった泥のひび割れに見えた(tmp/skin_c/t1/s3_cheek.png)
+    # きめ: 皮丘(0.33 mm の升目の丸い丘。升目の乱れを抑えて菱形に近く)、大きめの丘(1.1 mm)、でこぼこ(0.9 mm の雑音)、
+    # 粒(0.16 mm)。升目の縁を細い線で彫ると、照りの中で干上がった泥や陶器のひびに見えた(tmp/skin_c/t1、確かめ役 b0)。
+    # 丘を丸く盛り、谷は丘の間に自然にできる形にする
     micro_zone = G.clamp01(G.sub(1.0, G.add(lips, nail, G.mul(eye, 0.3))))
+    p_rot = G.rotate(P, (0.5, 0.9, 0.3))
+    c1 = G.voronoi(p_rot, 1 / 0.33, rand=0.55)
+    c2 = G.voronoi(G.offset(p_rot, (31.0, 7.0, 19.0)), 1 / 1.1, rand=0.6)
+    dome1 = G.smooth(c1.outputs["Distance"], 0.62, 0.0)
+    dome2 = G.smooth(c2.outputs["Distance"], 0.65, 0.0)
+    furrow = G.inv(dome2)
     hill = G.centered(G.noise(G.offset(P, (13.0, 29.0, 71.0)), 1 / 0.9, 3.0, 0.6))
     grain = G.centered(G.noise(G.offset(P, (83.0, 5.0, 41.0)), 1 / 0.16, 2.0, 0.5))
-    e1 = G.voronoi(P, 1 / 0.5, feature="DISTANCE_TO_EDGE")
-    furrow = G.mul(G.smooth(e1.outputs["Distance"], 0.16, 0.0),
-                   G.smooth(G.noise(G.offset(P, (31.0, 7.0, 19.0)), 1 / 2.5, 2.0, 0.5), 0.3, 0.7))
-    h_micro = G.mul(G.add(G.mul(hill, 0.026), G.mul(grain, 0.006), G.mul(furrow, -0.02)), micro_zone,
-                    G.inp("Micro Relief"))
+    _c2r, c2g, _c2b = G.sep(c2.outputs["Color"])
+    patch = G.madd(G.noise(G.offset(P, (59.0, 67.0, 3.0)), 1 / 4.0, 2.0, 0.5), 0.8, 0.6)      # 場所ごとの強弱 0.6〜1.4
+    h_micro = G.mul(G.add(G.mul(dome1, 0.05), G.mul(dome2, G.madd(c2g, 0.05, 0.02)), G.mul(hill, 0.05),
+                          G.mul(grain, 0.012)), micro_zone, patch, G.inp("Micro Relief"))
 
     # 小じわ: 横に長い升目の縁(額、目の下)と、縦に長い升目の縁(頬、口のまわり)
     warp3 = G.vmath("SCALE", G.vmath("SUBTRACT", G.noise(P, 1 / 6.0, 1.0, 0.5, out="Color"), (0.5, 0.5, 0.5)), scale=3.0)
@@ -420,7 +436,7 @@ def build_group(name=GROUP):
     height = G.mul(G.add(h_pore, h_micro, h_fine, h_lip, G.mul(mole, m3, 0.12)), G.inp("Bump Strength"))
     bump = G.node("ShaderNodeBump")
     G.put(bump.inputs["Strength"], 1.0)
-    G.put(bump.inputs["Filter Width"], 1.0)                  # 1 画素の幅で傾きを測る(画素より細かい凹凸は遠くで弱まる)
+    G.put(bump.inputs["Filter Width"], 0.3)                  # 傾きを測る幅(画素)。1.0 では顔全体の構図で照りが一枚の膜になった
     G.put(bump.inputs["Distance"], G.div(0.001, G.inp("Scale")))
     G.put(bump.inputs["Height"], height)
     n_detail = bump.outputs["Normal"]
@@ -430,14 +446,17 @@ def build_group(name=GROUP):
 
     # ---- 照り ----
     G.section("照り")
-    cav = G.clamp01(G.add(G.mul(pore, 0.9), G.mul(furrow, micro_zone, 0.3), G.mul(fine_w, G.inp("Fine Wrinkles"), 0.3)))
+    cav = G.clamp01(G.add(G.mul(pore, 0.9), G.mul(furrow, micro_zone, 0.25), G.mul(fine_w, G.inp("Fine Wrinkles"), 0.3)))
+    # 粗さと皮脂のむら(3 mm と 1.2 mm)。照りを一枚の膜にしない
     rv = G.centered(G.noise(G.offset(P, (7.0, 77.0, 13.0)), 1 / 3.2, 2.0, 0.5))
-    rough = G.add(G.inp("Roughness"), G.mul(G.inp("Rough Variation"), rv, 0.07), G.mul(cav, 0.10))
+    rv2 = G.centered(G.noise(G.offset(P, (47.0, 21.0, 63.0)), 1 / 1.2, 2.0, 0.5))
+    rough = G.add(G.inp("Roughness"), G.mul(G.inp("Rough Variation"), G.add(G.mul(rv, 0.10), G.mul(rv2, 0.06))),
+                  G.mul(cav, 0.12))
     rough = G.mix(G.mul(lips, 0.8), rough, 0.36)
     rough = G.mix(nail, rough, 0.2)
     oilz = G.clamp01(G.sub(G.add(0.65, G.mul(nose, 0.55), G.mul(forehead, 0.4), G.mul(chin, 0.25)), G.mul(eye, 0.2)))
-    ov = G.noise(G.offset(P, (3.0, 5.0, 8.0)), 1 / 7.0, 2.0, 0.5)
-    coat = G.mul(G.inp("Oil"), oilz, G.madd(cav, -0.6, 1.0), G.mix(G.inp("Rough Variation"), 1.0, G.madd(ov, 1.2, 0.4)))
+    ov = G.smooth(G.noise(G.offset(P, (3.0, 5.0, 8.0)), 1 / 2.5, 3.0, 0.6), 0.3, 0.7)
+    coat = G.mul(G.inp("Oil"), oilz, G.madd(cav, -0.7, 1.0), G.mix(G.inp("Rough Variation"), 1.0, G.madd(ov, 1.4, 0.3)))
     coat = G.mx(coat, G.mul(lips, 0.22))
     coat = G.clamp01(G.mx(coat, G.mul(nail, 0.8)))
     spec = G.mul(G.inp("Specular"), G.madd(cav, -0.45, 1.0))
@@ -448,7 +467,7 @@ def build_group(name=GROUP):
     G.put(fres.inputs["IOR"], 1.4)
     G.put(fres.inputs["Normal"], n_diff)
     keep = G.inv(G.mn(fres.outputs[0], 0.2))                 # 照りに回る分だけ拡散を減らす(上限 0.2)
-    base = G.vmath("SCALE", albedo, scale=G.mul(keep, G.madd(G.mul(pore, G.inp("Pores")), -0.10, 1.0)))   # 毛穴の底は少し暗い
+    base = G.vmath("SCALE", albedo, scale=G.mul(keep, G.inv(G.clamp01(G.mul(pore, G.inp("Pores"), 0.13)))))   # 毛穴の底は少し暗い(照りの外でも毛穴が見えるように)。谷まで暗くすると蜂の巣の模様に見えた
 
     a = G.node("ShaderNodeBsdfPrincipled", subsurface_method="RANDOM_WALK_SKIN")
     a.label = "SkinC 拡散と散乱"

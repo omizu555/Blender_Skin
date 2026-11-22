@@ -83,6 +83,7 @@ def main():
     ap.add_argument("--lights", default="{}", help="BENCH_LIGHTS に重ねる値(JSON)")
     ap.add_argument("--ev", type=float, default=0.0, help="露出の足し引き(段)")
     ap.add_argument("--no-denoise", action="store_true", help="ノイズ除去を切る(細部の確かめ用)")
+    ap.add_argument("--prefilter", default="ACCURATE", help="ノイズ除去の補助の絵の前処理(ACCURATE、FAST、NONE)")
     ap.add_argument("--py", default="", help="肌を付けた後に実行する python(名前 bs、body、scene、bpy、api が使える)")
     a = ap.parse_args(argv)
     t0 = time.time()
@@ -111,7 +112,7 @@ def main():
                                            "__name__": "bench"})
     vs = scene.view_settings
     saved = {k: getattr(vs, k) for k in ("view_transform", "look", "exposure", "gamma")}
-    bs.setup_render(scene, a.samples, a.res, "ACCURATE")
+    bs.setup_render(scene, a.samples, a.res, a.prefilter)
     for k, v in saved.items():
         setattr(vs, k, v)
     if a.no_denoise:
