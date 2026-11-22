@@ -158,7 +158,7 @@ class TestApply(unittest.TestCase):
     def test_zone_nodes_read_vertex_groups(self):
         mat = api.apply(self.ob, age=30, tone=0.3)
         names = {n.attribute_name for n in mat.node_tree.nodes if n.bl_idname == "ShaderNodeAttribute"}
-        self.assertEqual(names, set(params.ZONE_ATTR.values()) | {params.REST_ATTR})
+        self.assertEqual(names, set(params.ZONE_ATTR.values()) | set(params.ATTR_INPUTS.values()) | {params.REST_ATTR})
         self.assertEqual(zones.ensure(self.ob), {})             # 球には自動で作らない
         self.ob.vertex_groups.new(name="skc_cheek").add([0, 1, 2], 0.7, "REPLACE")
         self.assertEqual(zones.ensure(self.ob), {"skc_cheek": -1})
@@ -177,6 +177,19 @@ class TestApply(unittest.TestCase):
             self.assertGreater(n, 20, name)
         self.assertEqual(got["skc_lips"], 418)                  # MPFB の lips グループの頂点の数
         self.assertEqual(got["skc_cheek"] % 2, 0)               # 左右対称
+        me = body.data
+        n = len(me.vertices)
+        vals = {}
+        for name in zones.WRINKLE_ATTRS:                        # しわの向きの属性
+            a = me.attributes.get(name)
+            self.assertIsNotNone(a, name)
+            v = np.zeros(n, np.float32)
+            a.data.foreach_get("value", v)
+            vals[name] = v
+        w = vals["skc_wr_w"]
+        self.assertGreater(int((w > 0.3).sum()), 300)           # 顔と首にしわの場所がある
+        self.assertLess(int((w > 0.01).sum()), 4000)            # 体には無い
+        self.assertTrue(0.0 <= float(vals["skc_wr_on"].min()) and float(vals["skc_wr_on"].max()) <= 0.9)
 
     def test_lut_survives_save_and_load(self):
         api.apply(self.ob, age=30, tone=0.3)

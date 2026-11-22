@@ -74,6 +74,8 @@ INPUTS = [
     ("Wrinkle Weight", "A", 0.0, None, None, "Zones", "しわの重み", "しわの深さの倍率(頂点の属性 skc_wr_w)"),
     ("Wrinkle Onset", "A", 0.0, None, None, "Zones", "しわの出はじめ",
      "入力 Wrinkles がこの値を超えると出はじめる(頂点の属性 skc_wr_on。目尻 0、額 0.1、口のまわり 0.5 など)"),
+    ("Wrinkle Warp", "A", 0.0, None, None, "Zones", "しわの乱れ",
+     "波打ち・1 本ごとの深さの差・途切れの強さ(頂点の属性 skc_wr_k。並んだしわは 1、ほうれい線など 1 本の溝は 0.3)"),
 
     ("Scale", "F", 1.0, 0.0001, 1000.0, "Setup", "1 単位の長さ(m)", "物体の座標 1 が何メートルか"),
     ("Seed", "F", 0.0, 0.0, 1000.0, "Setup", "乱数の種", "模様の位置をずらす"),
@@ -84,7 +86,8 @@ INPUTS = [
 INPUT_NAMES = [i[0] for i in INPUTS]
 DEFAULTS = {i[0]: i[2] for i in INPUTS}
 ZONES = [i[0] for i in INPUTS if i[1] == "Z"]
-ATTR_INPUTS = {"Wrinkle Phase": "skc_wr_u", "Wrinkle Weight": "skc_wr_w", "Wrinkle Onset": "skc_wr_on"}
+ATTR_INPUTS = {"Wrinkle Phase": "skc_wr_u", "Wrinkle Weight": "skc_wr_w", "Wrinkle Onset": "skc_wr_on",
+               "Wrinkle Warp": "skc_wr_k"}
 REST_ATTR = "skc_rest"                                  # 変形の前の位置(物体の座標)の頂点の属性
 ZONE_ATTR = {z: "skc_" + z[5:].lower().replace(" ", "_") for z in ZONES}   # "Zone Under Eye" -> "skc_under_eye"
 
@@ -169,7 +172,7 @@ def derive(master=None, **kw):
     blood = _curve(age, [(0, 0.47), (10, 0.46), (20, 0.43), (40, 0.42), (60, 0.40), (80, 0.38), (100, 0.37)])
     out["Blood"] = blood + 0.10 * (float(m["blood"]) - 0.5) + 0.01 * sex
     out["Warmth"] = float(m["warmth"]) + 0.25 * old + 0.15 * _ramp(tone, 0.2, 0.45) * (1.0 - dark)
-    out["Tone Variation"] = (0.2 + 0.5 * _ramp(age, 25, 75) + 0.4 * float(m["sun"]) + 0.25 * dark) * (1.0 - 0.6 * smooth)
+    out["Tone Variation"] = (0.2 + 0.3 * _ramp(age, 25, 75) + 0.3 * float(m["sun"]) + 0.15 * dark) * (1.0 - 0.6 * smooth)
     out["Mottle"] = (0.25 + 0.35 * _ramp(age, 30, 75) + 0.2 * child + 0.3 * float(m["blemish"])) * (1.0 - 0.6 * smooth)
     out["Flush"] = (_curve(age, [(0, 0.75), (10, 0.7), (20, 0.45), (40, 0.4), (60, 0.45), (80, 0.5)])
                     + 0.3 * (float(m["blood"]) - 0.5) + 0.1 * sex * _ramp(age, 40, 60))

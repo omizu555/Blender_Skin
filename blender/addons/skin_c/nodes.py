@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 10
+VERSION = 12
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -302,6 +302,47 @@ def build_group(name=GROUP):
     eye, under, lips, ear, nail = zin("Zone Eye"), zin("Zone Under Eye"), zin("Zone Lips"), zin("Zone Ear"), zin("Zone Nail")
     not_lips = G.inv(lips)
 
+    # ---- しわ(向きのある溝)----
+    # 頂点の属性の位相(しわを横切る向きに、しわ 1 本ごとに 1 増える)から作る。溝は位相の等高線に沿って走る。
+    # 場所ごとの出はじめ(Onset)を超えた分だけ出て、全体は Wrinkles に比例して深くなる。
+    # 等間隔で同じ深さの線は、木目・指紋・櫛に見えた(確かめ役 i02)。1 本ごとに深さを変え、途中で途切れさせ、
+    # 溝の間を盛り上げる
+    G.section("しわ")
+    wu, ww, won, wk = (G.inp("Wrinkle Phase"), G.inp("Wrinkle Weight"), G.inp("Wrinkle Onset"),
+                       G.inp("Wrinkle Warp"))
+    wwarp = G.mul(G.centered(G.noise(G.offset(P, (5.0, 41.0, 77.0)), 1 / 12.0, 1.0, 0.5)), 0.25, wk)
+    wph = G.add(wu, wwarp)
+    wd = G.math("ABSOLUTE", G.sub(G.math("FRACT", wph), 0.5))
+    groove = G.smooth(wd, 0.22, 0.0)
+    ridge = G.smooth(wd, 0.22, 0.5)                               # 溝と溝の間(盛り上がる所)
+    line_id = G.node("ShaderNodeTexWhiteNoise", noise_dimensions="1D")
+    G.put(line_id.inputs["W"], G.mul(G.math("FLOOR", wph), 7.31))
+    line_depth = G.mix(wk, 1.0, G.madd(line_id.outputs["Value"], 0.5, 0.6))       # 1 本ごとの深さ 0.6〜1.1
+    wbreak = G.mix(wk, 1.0, G.clamp01(G.madd(G.noise(G.offset(P, (88.0, 12.0, 6.0)), 1 / 13.0, 1.0, 0.5), 2.4, -0.2)))
+    wamt = G.mul(G.smooth(G.inp("Wrinkles"), won, G.add(won, 0.5)), G.inp("Wrinkles"), ww)
+    wr = G.mul(groove, line_depth, wbreak, wamt)
+    h_wr = G.add(G.mul(wr, -0.8), G.mul(ridge, wamt, 0.15))
+    # 小じわ: しわと同じ向きの、間隔も太さも不ぞろいな細い線(位相の 1 次元の雑音の谷)と、斜めに交わる細い線
+    fn = G.node("ShaderNodeTexNoise", noise_dimensions="1D")
+    G.put(fn.inputs["W"], G.add(G.mul(wu, 2.2), G.mul(wwarp, 2.5), 17.0))
+    G.put(fn.inputs["Scale"], 1.0)
+    G.put(fn.inputs["Detail"], 1.0)
+    fmask = G.clamp01(G.madd(G.noise(G.offset(P, (33.0, 71.0, 9.0)), 1 / 7.0, 2.0, 0.5), 2.2, -0.5))
+    fine_dir = G.mul(G.smooth(G.math("ABSOLUTE", G.sub(fn.outputs["Factor"], 0.5)), 0.07, 0.0), G.clamp01(G.mul(ww, 1.5)), fmask)
+    cwarp = G.mul(G.centered(G.noise(G.offset(P, (61.0, 39.0, 18.0)), 1 / 5.0, 2.0, 0.5)), 0.6)
+    cn1 = G.node("ShaderNodeTexNoise", noise_dimensions="1D")
+    G.put(cn1.inputs["W"], G.add(G.vmath("DOT_PRODUCT", P, (0.26, 0.0, 0.26), out=1), cwarp))
+    G.put(cn1.inputs["Detail"], 1.0)
+    cn2 = G.node("ShaderNodeTexNoise", noise_dimensions="1D")
+    G.put(cn2.inputs["W"], G.add(G.vmath("DOT_PRODUCT", P, (-0.22, 0.0, 0.25), out=1), cwarp, 31.0))
+    G.put(cn2.inputs["Detail"], 1.0)
+    cmask = G.clamp01(G.madd(G.noise(G.offset(P, (7.0, 19.0, 91.0)), 1 / 9.0, 2.0, 0.5), 2.0, -0.5))
+    cross = G.mul(G.add(G.smooth(G.math("ABSOLUTE", G.sub(cn1.outputs["Factor"], 0.5)), 0.045, 0.0),
+                        G.smooth(G.math("ABSOLUTE", G.sub(cn2.outputs["Factor"], 0.5)), 0.045, 0.0)),
+                  G.inp("Fine Wrinkles"), 0.4, cmask)
+    fine_w = G.mul(G.add(fine_dir, cross), not_lips)
+    h_fine = G.mul(fine_w, G.inp("Fine Wrinkles"), -0.14)
+
     # ---- 色素(メラニン u と血 v)----
     G.section("色素")
     c_tone = G.centered(G.noise(P, 1 / 30.0, 2.0, 0.5))
@@ -367,7 +408,7 @@ def build_group(name=GROUP):
     redspot = G.mul(G.smooth(vr.outputs["Distance"], rrad, G.mul(rrad, 0.2)), G.smooth(r1, rdens, G.sub(rdens, 0.05)),
                     not_lips)
     blood = G.add(G.inp("Blood"), G.mul(G.inp("Mottle"), G.add(G.mul(blot, 0.16), G.mul(fine, 0.08))),
-                  G.mul(G.inp("Flush"), flush_z), G.mul(redspot, 0.25), G.mul(under, G.inp("Under Eye"), 0.15), G.mul(eye, 0.05))
+                  G.mul(G.inp("Flush"), flush_z), G.mul(redspot, 0.25), G.mul(under, G.inp("Under Eye"), 0.15), G.mul(eye, 0.05), G.mul(wr, 0.08))
     blood = G.mix(lips, blood, G.madd(G.inp("Lip Color"), 0.45, 0.55))     # 唇の血は 0.55〜1.0
     blood = G.mix(G.mul(nail, 0.7), blood, 0.55)
     thin = G.clamp01(G.add(G.mul(lips, G.clamp01(G.madd(G.inp("Lip Melanin"), -1.0, 1.0))), G.mul(ear, 0.25), G.mul(nail, 0.6)))
@@ -429,28 +470,6 @@ def build_group(name=GROUP):
     h_micro = G.mul(G.add(G.mul(dome1, 0.05), G.mul(dome2, G.madd(c2g, 0.05, 0.02)), G.mul(hill, 0.05),
                           G.mul(grain, 0.012)), micro_zone, patch, G.inp("Micro Relief"))
 
-    # しわ(向きのある溝): 頂点の属性の位相(しわを横切る向きに、しわ 1 本ごとに 1 増える)から作る。溝は位相の
-    # 等高線に沿って走り、雑音で波打たせる。場所ごとの出はじめ(Onset)を超えた分だけ出て、全体は Wrinkles に比例して深くなる
-    wu, ww, won = G.inp("Wrinkle Phase"), G.inp("Wrinkle Weight"), G.inp("Wrinkle Onset")
-    wwarp = G.mul(G.centered(G.noise(G.offset(P, (5.0, 41.0, 77.0)), 1 / 11.0, 1.0, 0.5)), 0.26)
-    wd = G.math("ABSOLUTE", G.sub(G.math("FRACT", G.add(wu, wwarp)), 0.5))
-    groove = G.smooth(wd, 0.22, 0.0)
-    wvar = G.madd(G.noise(G.offset(P, (88.0, 12.0, 6.0)), 1 / 14.0, 2.0, 0.5), 0.9, 0.45)
-    wamt = G.mul(G.smooth(G.inp("Wrinkles"), won, G.add(won, 0.5)), G.inp("Wrinkles"))
-    wr = G.mul(groove, ww, wvar, wamt)
-    h_wr = G.mul(wr, -0.5)
-    # 小じわ: 同じ向きで 2.7 倍の細かさの溝(しわの場所)と、斜めに交わる細い線(顔全体。高齢で出る)
-    fd = G.math("ABSOLUTE", G.sub(G.math("FRACT", G.add(G.mul(wu, 2.7), G.mul(wwarp, 1.7))), 0.5))
-    fvar = G.madd(G.noise(G.offset(P, (33.0, 71.0, 9.0)), 1 / 6.0, 2.0, 0.5), 0.9, 0.3)
-    fine_dir = G.mul(G.smooth(fd, 0.2, 0.0), G.clamp01(ww), fvar)
-    cwarp = G.mul(G.centered(G.noise(G.offset(P, (61.0, 39.0, 18.0)), 1 / 5.0, 2.0, 0.5)), 0.45)
-    x1 = G.math("ABSOLUTE", G.sub(G.math("FRACT", G.add(G.vmath("DOT_PRODUCT", P, (0.30, 0.0, 0.30), out=1), cwarp)), 0.5))
-    x2 = G.math("ABSOLUTE", G.sub(G.math("FRACT", G.add(G.vmath("DOT_PRODUCT", P, (-0.26, 0.0, 0.28), out=1), cwarp)), 0.5))
-    cross = G.mul(G.add(G.smooth(x1, 0.14, 0.0), G.smooth(x2, 0.14, 0.0)), G.inp("Fine Wrinkles"), 0.5,
-                  G.madd(G.noise(G.offset(P, (7.0, 19.0, 91.0)), 1 / 8.0, 2.0, 0.5), 1.0, 0.2))
-    fine_w = G.mul(G.add(fine_dir, cross), not_lips)
-    h_fine = G.mul(fine_w, G.inp("Fine Wrinkles"), -0.10)
-
     # 唇の縦の筋: 上下に長い雑音の谷
     ln = G.centered(G.noise(G.vmath("MULTIPLY", P, (1.0, 1.0, 0.12)), 1 / 0.7, 2.0, 0.5))
     lip_lines = G.smooth(G.math("ABSOLUTE", ln), 0.3, 0.0)
@@ -498,7 +517,7 @@ def build_group(name=GROUP):
     G.put(fres.inputs["IOR"], 1.4)
     G.put(fres.inputs["Normal"], n_diff)
     keep = G.inv(G.mn(fres.outputs[0], 0.2))                 # 照りに回る分だけ拡散を減らす(上限 0.2)
-    base = G.vmath("SCALE", albedo, scale=G.mul(keep, G.inv(G.clamp01(G.add(G.mul(pore, G.inp("Pores"), 0.13), G.mul(wr, 0.10), G.mul(fine_w, G.inp("Fine Wrinkles"), 0.04))))))   # 毛穴の底は少し暗い(照りの外でも毛穴が見えるように)。谷まで暗くすると蜂の巣の模様に見えた
+    base = G.vmath("SCALE", albedo, scale=G.mul(keep, G.inv(G.clamp01(G.add(G.mul(pore, G.inp("Pores"), 0.13), G.mul(wr, 0.22), G.mul(fine_w, G.inp("Fine Wrinkles"), 0.03))))))   # 毛穴の底は少し暗い(照りの外でも毛穴が見えるように)。谷まで暗くすると蜂の巣の模様に見えた
 
     a = G.node("ShaderNodeBsdfPrincipled", subsurface_method="RANDOM_WALK_SKIN")
     a.label = "SkinC 拡散と散乱"
