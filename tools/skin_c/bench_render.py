@@ -142,4 +142,5 @@ def main():
         log(f"保存: {a.save}")
 
 
-main()
+if __name__ == "__main__":
+    main()
