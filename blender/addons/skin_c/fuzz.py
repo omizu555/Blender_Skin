@@ -1,0 +1,224 @@
+"""うぶ毛(顔の細く短い毛)を、毛のカーブの物体として生やす。
+
+肌の材質だけでは、寄りの絵で面がきれいすぎ、輪郭が硬く見える(確かめ役が毎回「うぶ毛がない」と書いた)。
+実際の顔には、太さ 0.02 mm、長さ 1 mm ほどの色の薄い毛が 1 cm2 に数十本あり、斜めの光と輪郭で見える。
+
+作り:
+  - 毛は、体のメッシュの元の形(細分化の前、形のキーと骨の前)の面の上に作る。毛根ごとに面の UV を持たせ
+    (カーブの属性 surface_uv_coordinate)、Deform Curves on Surface のノードで、今の体の面へ運ぶ。
+    形のキー・骨・細分化のどれで体が動いても、毛は面に付いていく(face_c の眉とまつ毛と同じ仕組み)。
+  - 生える場所と密度は、頂点の属性 skc_fuzz(zones.py が hm08 の素体に書く。0〜1)で決める。属性が無ければ生やさない。
+    ほかの体では、同じ名前の頂点の属性(FLOAT、POINT)を書けば生える。
+  - 本数・長さ・太さ・色は、年齢・性別・肌の色から決める(params.fuzz_spec)。
+  - 体に rest_position(元の形の位置)の属性を書く。face_c の眉とまつ毛が書くものと同じ中身。
+"""
+import bpy
+import numpy as np
+
+from . import params
+
+NAME = "SkinCFuzz "                 # 物体と材質の名前の頭(後ろに体の名前)
+DENSITY_ATTR = "skc_fuzz"
+UV_ATTR = "surface_uv_coordinate"
+REST = "rest_position"
+DEFORM_GROUP = "SkinCFuzzDeform"
+POINTS = 5                          # 毛 1 本の点の数
+
+
+def spec(master, vals):
+    """上の段のつまみ master と下の段の値 vals から、うぶ毛の作り(本数・長さ・太さ・色)を決める(params.fuzz_spec)。"""
+    return params.fuzz_spec(master, vals)
+
+
+def _rest_co(me):
+    """元の形(形のキーがあれば基準のキー)の頂点の位置 (n, 3)。"""
+    n = len(me.vertices)
+    co = np.zeros(n * 3, np.float32)
+    kb = me.shape_keys.reference_key if me.shape_keys else None
+    (kb.data if kb is not None else me.vertices).foreach_get("co", co)
+    return co.reshape(n, 3)
+
+
+def find(obj):
+    """obj に付いているうぶ毛の物体(無ければ None)。"""
+    ob = bpy.data.objects.get(NAME + obj.name)
+    if ob is not None and ob.type == "CURVES" and ob.parent == obj:
+        return ob
+    return None
+
+
+def remove(obj):
+    ob = find(obj)
+    if ob is None:
+        return False
+    data = ob.data
+    mats = [m for m in data.materials if m is not None]
+    bpy.data.objects.remove(ob, do_unlink=True)
+    if data.users == 0:
+        bpy.data.hair_curves.remove(data)
+    for m in mats:
+        if m.users == 0:
+            bpy.data.materials.remove(m)
+    return True
+
+
+def _deform_group():
+    """Deform Curves on Surface だけを入れたジオメトリノードのグループ。"""
+    ng = bpy.data.node_groups.get(DEFORM_GROUP)
+    if ng is not None:
+        return ng
+    ng = bpy.data.node_groups.new(DEFORM_GROUP, "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    gin = ng.nodes.new("NodeGroupInput")
+    gout = ng.nodes.new("NodeGroupOutput")
+    df = ng.nodes.new("GeometryNodeDeformCurvesOnSurface")
+    gin.location, df.location, gout.location = (-220, 0), (0, 0), (220, 0)
+    ng.links.new(gin.outputs[0], df.inputs[0])
+    ng.links.new(df.outputs[0], gout.inputs[0])
+    return ng
+
+
+def _material(name, melanin):
+    mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    if mat.node_tree is None:
+        mat.use_nodes = True
+    nt = mat.node_tree
+    for n in list(nt.nodes):
+        nt.nodes.remove(n)
+    hb = nt.nodes.new("ShaderNodeBsdfHairPrincipled")
+    hb.parametrization = "MELANIN"
+    hb.inputs["Melanin"].default_value = melanin
+    hb.inputs["Melanin Redness"].default_value = 0.6
+    hb.inputs["Roughness"].default_value = 0.6
+    hb.inputs["Radial Roughness"].default_value = 0.75
+    hb.inputs["Random Color"].default_value = 0.2
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (300, 0)
+    nt.links.new(hb.outputs[0], out.inputs["Surface"])
+    return mat
+
+
+def _ensure_rest_position(me):
+    """体のメッシュに rest_position(元の形の位置)を書く。ノードが、元の形の上の毛の向きを求めるのに使う。"""
+    co = _rest_co(me).reshape(-1)
+    a = me.attributes.get(REST)
+    if a is not None and (a.domain != "POINT" or a.data_type != "FLOAT_VECTOR"):
+        me.attributes.remove(a)
+        a = None
+    if a is None:
+        a = me.attributes.new(REST, "FLOAT_VECTOR", "POINT")
+    a.data.foreach_set("vector", co)
+
+
+def strands(co, tri, dens, sp, rng=None):
+    """元の形の頂点の位置 co、三角形の頂点の番号 tri (m, 3)、頂点ごとの密度 dens から、毛を作る(bpy を使わない)。
+
+    返り値: (点 (本数, POINTS, 3)、半径 (本数, POINTS)、毛根のある三角形の番号、毛根の重心座標 (本数, 3))。
+    毛根は、面積 x 密度に比例して散らす。向きは、下・外・少し後ろへ流し、面から 30 度ほど起こして、先を面へ寝かせる。"""
+    rng = np.random.default_rng(sp["seed"]) if rng is None else rng
+    p0, p1, p2 = co[tri[:, 0]], co[tri[:, 1]], co[tri[:, 2]]
+    fn = np.cross(p1 - p0, p2 - p0)
+    area = 0.5 * np.linalg.norm(fn, axis=1)
+    wt = area * dens[tri].mean(1)
+    total = float(wt.sum())
+    n = int(round(sp["density"] * total * 1e4))
+    if n <= 0 or total <= 0.0:
+        return np.zeros((0, POINTS, 3), np.float32), np.zeros((0, POINTS), np.float32), np.zeros(0, np.int64), np.zeros((0, 3))
+    vn = np.zeros_like(co)                                  # 頂点の法線(面積の重みつき)
+    for k in range(3):
+        np.add.at(vn, tri[:, k], fn)
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+    pick = rng.choice(len(tri), size=n, p=wt / total)
+    u, v = rng.random(n), rng.random(n)
+    flip = u + v > 1.0
+    u[flip], v[flip] = 1.0 - u[flip], 1.0 - v[flip]
+    bary = np.stack([1.0 - u - v, u, v], 1)
+    t = tri[pick]
+    P = (co[t] * bary[:, :, None]).sum(1)
+    N = (vn[t] * bary[:, :, None]).sum(1)
+    N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+    flow = np.zeros((n, 3))
+    flow[:, 0] = 0.5 * np.sign(P[:, 0] - float(np.median(co[dens > 0, 0])) if (dens > 0).any() else P[:, 0])
+    flow[:, 1] = 0.3
+    flow[:, 2] = -0.8
+    T = flow - (flow * N).sum(1, keepdims=True) * N
+    T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-9)
+    B = np.cross(N, T)
+    ang = rng.normal(0.0, np.radians(28.0), n)
+    T = T * np.cos(ang)[:, None] + B * np.sin(ang)[:, None]
+    B = np.cross(N, T)
+    elev = np.radians(np.clip(rng.normal(30.0, 9.0, n), 10.0, 55.0))
+    length = np.clip(rng.lognormal(np.log(sp["length"]), 0.38, n), 0.3 * sp["length"], 2.6 * sp["length"])
+    length = length * (0.75 + 0.5 * dens[t].mean(1) / max(float(dens.max()), 1e-6))     # 密な所(頬・顎)は長め
+    curl = rng.normal(0.0, 0.22, n)
+    s = np.linspace(0.0, 1.0, POINTS)[None, :, None]
+    pts = (P[:, None, :] - N[:, None, :] * 2e-5
+           + length[:, None, None] * (T[:, None, :] * (s * np.cos(elev)[:, None, None])
+                                      + N[:, None, :] * (np.sin(elev)[:, None, None] * (s - 0.5 * s * s))
+                                      + B[:, None, :] * (curl[:, None, None] * s * s)))
+    thick = np.clip(rng.normal(1.0, 0.22, n), 0.55, 1.6)
+    rad = thick[:, None] * np.linspace(sp["radius"], 0.3 * sp["radius"], POINTS)[None, :]
+    return pts.astype(np.float32), rad.astype(np.float32), pick, bary
+
+
+def build(obj, master, vals):
+    """obj にうぶ毛を生やす(前のものは作り直す)。返り値は毛の物体。生える場所の属性か UV が無ければ None。"""
+    remove(obj)
+    me = obj.data
+    da = me.attributes.get(DENSITY_ATTR)
+    if da is None or da.domain != "POINT" or da.data_type != "FLOAT" or not me.uv_layers or not me.polygons:
+        return None
+    nv = len(me.vertices)
+    dens = np.zeros(nv, np.float32)
+    da.data.foreach_get("value", dens)
+    if float(dens.max()) <= 0.0:
+        return None
+    co = _rest_co(me).astype(np.float64)
+    me.calc_loop_triangles()
+    nt = len(me.loop_triangles)
+    tri = np.zeros(nt * 3, np.int32)
+    loops = np.zeros(nt * 3, np.int32)
+    me.loop_triangles.foreach_get("vertices", tri)
+    me.loop_triangles.foreach_get("loops", loops)
+    tri, loops = tri.reshape(nt, 3), loops.reshape(nt, 3)
+    keep = (dens[tri] > 0.0).all(1)                         # 3 つの頂点すべてに密度がある面だけ
+    tri, loops = tri[keep], loops[keep]
+    sp = spec(master, vals)
+    pts, rad, pick, bary = strands(co, tri, dens.astype(np.float64), sp)
+    n = len(pts)
+    if n == 0:
+        return None
+    uvl = me.uv_layers.active or me.uv_layers[0]
+    uv = np.zeros(len(me.loops) * 2, np.float32)
+    uvl.data.foreach_get("uv", uv)
+    uv = uv.reshape(-1, 2)
+    root_uv = (uv[loops[pick]] * bary[:, :, None]).sum(1).astype(np.float32)
+
+    name = NAME + obj.name
+    cu = bpy.data.hair_curves.new(name)
+    cu.add_curves([POINTS] * n)
+    cu.position_data.foreach_set("vector", pts.reshape(-1))
+    cu.attributes.new("radius", "FLOAT", "POINT").data.foreach_set("value", rad.reshape(-1))
+    cu.attributes.new(UV_ATTR, "FLOAT2", "CURVE").data.foreach_set("vector", root_uv.reshape(-1))
+    cu.materials.append(_material(name, sp["melanin"]))
+    ob = bpy.data.objects.new(name, cu)
+    for c in (obj.users_collection or [bpy.context.scene.collection]):
+        c.objects.link(ob)
+    ob.parent = obj
+    _ensure_rest_position(me)
+    cu.surface = obj
+    cu.surface_uv_map = uvl.name
+    mod = ob.modifiers.new(DEFORM_GROUP, "NODES")
+    mod.node_group = _deform_group()
+    ob["skin_c_fuzz"] = n
+    return ob
+
+
+def update(obj, master, vals):
+    """肌のつまみが変わったとき、毛の色だけを合わせる(本数と長さは、肌を付け直すと変わる)。"""
+    ob = find(obj)
+    if ob is None:
+        return None
+    _material(NAME + obj.name, spec(master, vals)["melanin"])
+    return ob

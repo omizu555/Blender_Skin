@@ -146,6 +146,31 @@ def lip_upper(co, lips):
     return out
 
 
+FUZZ_ATTR = "skc_fuzz"              # うぶ毛の生える密度(頂点の属性。fuzz.py が読む)
+
+
+def fuzz_density(co, lips, ears, body=None):
+    """うぶ毛の生える密度(頂点ごと、0〜1)。co は元の形(hm08 の Basis)の頂点の位置、lips と ears は唇と耳の重み、
+    body は体の頂点の印(MPFB の頂点グループ body。眼球や歯などの助けの形を除く。無ければ None)。
+    顔の前と横、首の前に生える。頬と顎で多く、鼻筋で少ない。目・唇・小鼻の穴・耳には生えない。"""
+    x, y, z = co[:, 0], co[:, 1], co[:, 2]
+    ax = np.abs(x)
+    front = _smooth((-y - 0.02) / 0.05)                               # 耳より前
+    head = _smooth((z - 1.335) / 0.045) * _smooth((1.665 - z) / 0.03)       # 首から生え際まで
+    eye = np.exp(-0.5 * (((ax - 0.033) / 0.022) ** 2 + ((z - 1.550) / 0.014) ** 2))
+    nostril = np.exp(-0.5 * ((x / 0.014) ** 2 + ((z - 1.508) / 0.006) ** 2)) * _smooth((-y - 0.12) / 0.01)
+    d = (front * head * (1.0 - np.clip(1.6 * eye, 0.0, 1.0)) * (1.0 - np.clip(2.0 * lips, 0.0, 1.0))
+         * (1.0 - np.clip(ears, 0.0, 1.0)) * (1.0 - 0.7 * np.clip(1.5 * nostril, 0.0, 1.0)))
+    cheek = np.exp(-0.5 * (((ax - 0.050) / 0.030) ** 2 + ((z - 1.500) / 0.035) ** 2))
+    jaw = np.exp(-0.5 * (((ax - 0.045) / 0.035) ** 2 + ((z - 1.455) / 0.025) ** 2))
+    ridge = np.exp(-0.5 * (x / 0.010) ** 2) * _smooth((z - 1.505) / 0.015) * _smooth((1.60 - z) / 0.02)
+    neck = 1.0 - _smooth((z - 1.40) / 0.03)
+    d = d * np.clip(0.55 + 0.8 * np.clip(cheek + jaw, 0.0, 1.0) - 0.4 * ridge, 0.0, 1.0) * (1.0 - 0.5 * neck)
+    if body is not None:
+        d = d * (body > 0.5)
+    return d.astype(np.float32)
+
+
 def _write(obj, name, w):
     """重み w(頂点ごと)を頂点グループ name に書く(作り直す)。8 ビットに丸めて、同じ値の頂点をまとめて入れる。"""
     me = obj.data
@@ -334,7 +359,8 @@ def ensure(obj, force=False):
     have = {n: -1 for n in ATTRS if obj.vertex_groups.get(n) is not None}
     if not is_hm08(obj):
         return have
-    if not force and len(have) == len(ATTRS) and all(obj.data.attributes.get(a) is not None for a in WRINKLE_ATTRS):
+    if (not force and len(have) == len(ATTRS) and obj.data.attributes.get(FUZZ_ATTR) is not None
+            and all(obj.data.attributes.get(a) is not None for a in WRINKLE_ATTRS)):
         return have
     co = _basis(obj)
     zmin = float(co[:, 2].min())
@@ -370,6 +396,7 @@ def ensure(obj, force=False):
         out[name] = int((w > 0.05).sum())
     for name, vals in zip(WRINKLE_ATTRS, wrinkle_fields(co, faces=_faces(me))):
         _write_attr(obj, name, vals)
+    _write_attr(obj, FUZZ_ATTR, fuzz_density(co, lips, ears, _group(obj, ("body",))))
     return out
 
 
@@ -378,7 +405,7 @@ def clear(obj):
         g = obj.vertex_groups.get(name)
         if g is not None:
             obj.vertex_groups.remove(g)
-    for name in WRINKLE_ATTRS:
+    for name in WRINKLE_ATTRS + (FUZZ_ATTR,):
         a = obj.data.attributes.get(name)
         if a is not None:
             obj.data.attributes.remove(a)

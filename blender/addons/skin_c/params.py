@@ -150,6 +150,28 @@ def melanin_u(tone):
     return 0.36 + 0.59 * min(1.0, max(0.0, tone))
 
 
+def fuzz_spec(master, vals):
+    """上の段のつまみ master と下の段の値 vals(derive の返り値)から、うぶ毛(fuzz.py)の作りを決める。
+
+    density: 1 cm2 あたりの本数(生える密度が 1 の所)、length: 長さの中央(m)、radius: 根元の半径(m)、
+    melanin: 毛の色(Principled Hair BSDF のメラニン)、seed: 乱数の種。
+    実際のうぶ毛は、太さ 0.02 mm ほど、長さ 1 mm ほど。濃い肌は毛も濃く、後ろからの光で白く光ると灰色の粉に見える
+    ので、少なく短くする。色の薄い毛(メラニン 0.1)は、後ろからの光を通して白く光り、顔の輪郭に霜が降りたように見えた"""
+    m = {**MASTER, **(master or {})}
+    age, sex = float(m["age"]), float(m["sex"])
+    u = float(vals.get("Melanin", 0.5))
+    dark = min(1.0, max(0.0, (u - 0.62) / 0.23))
+    child = 1.0 - _ramp(age, 8.0, 18.0)
+    old = _ramp(age, 45.0, 80.0)
+    return {
+        "density": 60.0 * (1.0 - 0.45 * dark) * (1.0 - 0.3 * float(m["smooth"])),
+        "length": 0.9e-3 * (1.0 - 0.15 * child + 0.2 * old - 0.1 * sex) * (1.0 - 0.2 * dark),
+        "radius": 9.0e-6 * (1.0 + 0.15 * sex + 0.1 * old),
+        "melanin": _curve(u, [(0.36, 0.22), (0.6, 0.32), (0.85, 0.55), (0.95, 0.65)]),
+        "seed": int(float(m["seed"])) + 7,
+    }
+
+
 def derive(master=None, **kw):
     """上の段のつまみから、節点グループの入力の値(辞書)を決める。
 
@@ -160,7 +182,7 @@ def derive(master=None, **kw):
       - 50〜60 代: しわ、しみ、くすみ(血色が落ち黄みが増す)、目のまわりが濃くなる、乾く。
       - 70 代〜: 深いしわ、ちりめんのきめ、しみが多い、肌が薄く血管が透ける、唇が薄い色に。
     肌の色の規則:
-      - 濃い肌はしわが遅い(約 10 年)。そばかすは出にくい。色むら(濃い所と薄い所)は出やすい。
+      - 濃い肌はしわが遅い(約 5 年)。そばかすは出にくい。色むら(濃い所と薄い所)は出やすい。
       - 濃い肌は赤みが色に出にくい(色の表が自動でそうなる)。唇のメラニンが多い。照りが目立つ。
     """
     m = {**MASTER, **(master or {}), **kw}
@@ -168,7 +190,8 @@ def derive(master=None, **kw):
     smooth = float(m["smooth"])
     dark = _ramp(tone, 0.35, 0.8)                       # 濃い肌の度合い
     light = 1.0 - _ramp(tone, 0.1, 0.5)                 # 色白の度合い
-    wage = age - 8.0 * dark                             # しわの年齢(濃い肌は遅い)
+    # しわの年齢(濃い肌は遅い)。8 年遅らせると、70 歳の濃い肌の男性が 62 歳に見えた(確かめ役 r2_4、r2_5)
+    wage = age - 5.0 * dark
     old = _ramp(age, 45.0, 80.0)
     child = 1.0 - _ramp(age, 8.0, 18.0)
     teen = max(0.0, 1.0 - abs(age - 17.0) / 6.0)
@@ -195,7 +218,7 @@ def derive(master=None, **kw):
     out["Freckles"] = (float(m["freckles"]) * (1.0 - 0.7 * dark)
                        + light * (0.06 + 0.15 * float(m["sun"])) * _ramp(age, 15, 40))
     out["Freckle Size"] = 1.0 + 0.3 * _ramp(age, 30, 60)
-    out["Age Spots"] = min(1.0, _curve(age, [(30, 0.0), (45, 0.2), (60, 0.43), (75, 0.88), (85, 1.0)])
+    out["Age Spots"] = min(1.0, _curve(age, [(30, 0.0), (45, 0.26), (60, 0.45), (75, 0.88), (85, 1.0)])
                            * (0.45 + 0.9 * float(m["sun"])) * (1.0 - 0.45 * dark))
     out["Moles"] = float(m["moles"]) * (0.4 + 0.6 * _ramp(age, 5, 25))
     out["Redness Spots"] = min(1.0, float(m["blemish"]) + 0.35 * teen + 0.15 * old * light)
@@ -210,13 +233,15 @@ def derive(master=None, **kw):
     # 女性が 34〜38 歳に見えた(確かめ役 i06、i07、r2_1。目尻のしわ以外に年齢の印がない)。しわの深さは Wrinkles の
     # 2 乗に近いので、40〜50 代を持ち上げる。60 歳は前と同じ(60 歳の男性は 62〜65 歳に見えていた)
     out["Fine Wrinkles"] = _curve(wage, [(26, 0.0), (45, 0.42), (60, 0.63), (75, 1.0)]) * (1.0 - 0.5 * smooth)
-    out["Wrinkles"] = _curve(wage, [(25, 0.0), (35, 0.18), (45, 0.46), (55, 0.58), (65, 0.74), (75, 0.92), (85, 1.0)])
+    out["Wrinkles"] = _curve(wage, [(25, 0.0), (35, 0.18), (45, 0.50), (55, 0.61), (65, 0.75), (75, 0.92), (85, 1.0)])
     out["Lip Lines"] = _curve(age, [(0, 0.5), (20, 0.9), (50, 1.3), (80, 2.0)])
     out["Diffuse Detail"] = 0.5 + 0.2 * old
 
     oil = float(m["oil"])
     oil_age = _curve(age, [(0, 0.35), (10, 0.45), (17, 1.15), (30, 1.0), (50, 0.8), (70, 0.55), (90, 0.45)])
-    out["Oil"] = min(1.0, 0.65 * oil * oil_age * (1.0 + 0.2 * sex) * (1.0 + 0.4 * dark))
+    # 色白の肌は、同じ皮脂でも照りが肌の明るさに埋もれる(色白の 22 歳と 45 歳が「全面がつや消しで、皮脂の照りが
+    # ない」と言われた。確かめ役 r2_5)。色白でも皮脂を多めに出す
+    out["Oil"] = min(1.0, 0.65 * oil * oil_age * (1.0 + 0.2 * sex) * (1.0 + 0.4 * dark + 0.6 * light))
     out["Oil Roughness"] = 0.25 + 0.06 * old
     out["Roughness"] = 0.50 + 0.07 * old + 0.03 * child - 0.05 * (oil - 0.5) - 0.02 * smooth - 0.07 * dark
     out["Specular"] = 0.42 - 0.06 * dark                    # 濃い肌は広い照りが色を灰色に薄めるので少し下げる

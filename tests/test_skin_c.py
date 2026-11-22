@@ -148,6 +148,21 @@ class TestParams(unittest.TestCase):
         self.assertEqual(dark["Capillaries"], 0.0)
         self.assertLess(dark["SSS Scale"], 0.7 * old["SSS Scale"])
 
+    def test_fuzz_rules(self):
+        """うぶ毛: 太さ 0.02 mm、長さ 1 mm ほど。濃い肌は少なく短く、毛の色が濃い。高齢は長い。"""
+        def spec(**m):
+            return params.fuzz_spec(m, params.derive(**m))
+        light, dark, old = spec(age=25, tone=0.15), spec(age=25, tone=0.8), spec(age=75, tone=0.15)
+        self.assertLess(dark["density"], 0.7 * light["density"])
+        self.assertLess(dark["length"], light["length"])
+        self.assertGreater(dark["melanin"], light["melanin"] + 0.2)
+        self.assertGreater(old["length"], 1.1 * light["length"])
+        for s in (light, dark, old):
+            self.assertTrue(5e-6 < s["radius"] < 15e-6, s)
+            self.assertTrue(0.5e-3 < s["length"] < 1.5e-3, s)
+            self.assertTrue(20.0 < s["density"] < 80.0, s)
+        self.assertNotEqual(spec(age=25, seed=3.0)["seed"], light["seed"])
+
     def test_zone_attr_names(self):
         self.assertEqual(params.ZONE_ATTR["Zone Under Eye"], "skc_under_eye")
         self.assertEqual(params.ZONE_ATTR["Zone Lip Upper"], "skc_lip_upper")

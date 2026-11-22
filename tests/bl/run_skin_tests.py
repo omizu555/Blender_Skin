@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "blender" / "addons"))
 
 import skin_c  # noqa: E402
-from skin_c import api, nodes, params, zones  # noqa: E402
+from skin_c import api, fuzz, nodes, params, zones  # noqa: E402
 
 
 def reset():
@@ -149,6 +149,71 @@ class TestApply(unittest.TestCase):
         api.remove(self.ob)
         self.assertEqual(self.ob.data.materials[0], old)
 
+    def test_fuzz_grows_on_density_attribute(self):
+        """うぶ毛: 生える場所の属性 skc_fuzz がある体にだけ、密度のある面の上に生える。体の形が変わっても面に
+        付いていく。hair=False と肌を外したときは消える。"""
+        api.apply(self.ob, age=30, tone=0.3)
+        self.assertIsNone(fuzz.find(self.ob))                    # 属性が無い体には生えない
+        me = self.ob.data
+        co = np.zeros(len(me.vertices) * 3, np.float32)
+        me.vertices.foreach_get("co", co)
+        top = (co.reshape(-1, 3)[:, 2] > 0.02).astype(np.float32)          # 上の半分だけに生やす
+        me.attributes.new(zones.FUZZ_ATTR, "FLOAT", "POINT").data.foreach_set("value", top)
+        api.apply(self.ob, age=30, tone=0.3)
+        ob = fuzz.find(self.ob)
+        self.assertIsNotNone(ob)
+        self.assertEqual(ob.parent, self.ob)
+        cu = ob.data
+        n = len(cu.curves)
+        sp = params.fuzz_spec({"age": 30, "tone": 0.3}, params.derive(age=30, tone=0.3))
+        # 半径 0.1 m の球の、高さ 0.02 m より上の面積は 2 π r (r − 0.02) = 503 cm2。境の 1 段の面は除く
+        self.assertAlmostEqual(n / (sp["density"] * 503.0), 0.95, delta=0.1)
+        self.assertEqual(len(cu.points), n * fuzz.POINTS)
+        self.assertEqual(cu.surface, self.ob)
+        self.assertIsNotNone(cu.attributes.get(fuzz.UV_ATTR))
+        self.assertIsNotNone(me.attributes.get(fuzz.REST))
+        self.assertEqual(cu.materials[0].node_tree.nodes[0].bl_idname, "ShaderNodeBsdfHairPrincipled")
+
+        def points(o):
+            dg = bpy.context.evaluated_depsgraph_get()
+            dg.update()
+            d = o.evaluated_get(dg).data
+            p = np.zeros(len(d.points) * 3, np.float32)
+            d.position_data.foreach_get("vector", p)
+            return p.reshape(-1, fuzz.POINTS, 3)
+
+        pos = points(ob)
+        self.assertEqual(len(pos), n)
+        r_root = np.linalg.norm(pos[:, 0], axis=1)                # 毛根は面の上(面は平らなので、球より少し内)
+        self.assertTrue(np.all((r_root > 0.0985) & (r_root < 0.1001)), (r_root.min(), r_root.max()))
+        self.assertGreater(float(pos[:, 0, 2].min()), 0.015)      # 密度のない下の半分には生えない
+        length = np.linalg.norm(np.diff(pos, axis=1), axis=2).sum(1)
+        self.assertAlmostEqual(float(np.median(length)) / sp["length"], 1.2, delta=0.3)
+        r_tip = np.linalg.norm(pos[:, -1], axis=1)
+        self.assertGreater(float(np.median(r_tip - r_root)), 0.1e-3)      # 毛先は面から起きている
+        self.assertLess(float((r_tip - r_root).max()), 2.5e-3)
+        # 体の形が変わる(形のキーで 1.2 倍)と、毛根も面に付いていく
+        self.ob.shape_key_add(name="Basis")
+        kb = self.ob.shape_key_add(name="Big")
+        kb.data.foreach_set("co", co * 1.2)
+        kb.value = 1.0
+        r2 = np.linalg.norm(points(ob)[:, 0], axis=1)
+        self.assertTrue(np.all((r2 > 0.1182) & (r2 < 0.1202)), (r2.min(), r2.max()))
+        kb.value = 0.0
+        # 肌の色を変えると、毛の色も変わる(本数は変わらない)
+        mel = cu.materials[0].node_tree.nodes[0].inputs["Melanin"].default_value
+        api.update(self.ob, tone=0.9)
+        self.assertGreater(fuzz.find(self.ob).data.materials[0].node_tree.nodes[0].inputs["Melanin"].default_value,
+                           mel + 0.2)
+        self.assertEqual(len(fuzz.find(self.ob).data.curves), n)
+        api.apply(self.ob, age=30, tone=0.3, hair=False)
+        self.assertIsNone(fuzz.find(self.ob))
+        api.apply(self.ob, age=30, tone=0.3)
+        self.assertIsNotNone(fuzz.find(self.ob))
+        api.remove(self.ob)
+        self.assertIsNone(fuzz.find(self.ob))
+        self.assertEqual([c.name for c in bpy.data.hair_curves if c.name.startswith(fuzz.NAME)], [])
+
     def test_preset_and_overrides(self):
         mat = api.apply(self.ob, preset="old_dark", overrides={"Freckles": 0.9})
         gn = api.group_node(mat)
@@ -213,6 +278,19 @@ class TestApply(unittest.TestCase):
         self.assertGreater(float(lw[on].max()), 0.98)
         self.assertGreater(int(((lw > 0.55) & (lw < 0.95)).sum()), 80)     # 奥行きの段がある
         self.assertGreater(int((np.abs(lw - 0.5) < 0.02).sum()), 30)       # 肌との境の輪
+        # うぶ毛: 顔の前と横に生える。唇・耳・助けの形(眼球、歯など。頂点グループ body の外)には生えない
+        fa = me.attributes[zones.FUZZ_ATTR]
+        fd = np.zeros(len(me.vertices), np.float32)
+        fa.data.foreach_get("value", fd)
+        self.assertGreater(int((fd > 0.5).sum()), 300)
+        self.assertEqual(float(fd[lw > 0.6].max()), 0.0)
+        bg = zones._group(body, ("body",))
+        self.assertEqual(float(fd[bg < 0.5].max()), 0.0)
+        eg = zones._group(body, ("ears",))
+        self.assertEqual(float(fd[eg > 0.5].max()), 0.0)
+        fz = fuzz.find(body)
+        self.assertIsNotNone(fz)
+        self.assertTrue(15000 < len(fz.data.curves) < 70000, len(fz.data.curves))
         gu = body.vertex_groups["skc_lip_upper"].index         # 上唇: 唇の頂点のおよそ半分。唇の外には無い
         up = np.zeros(len(me.vertices), np.float32)
         for v in me.vertices:
