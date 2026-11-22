@@ -155,6 +155,30 @@ class TestApply(unittest.TestCase):
         self.assertAlmostEqual(gn.inputs["Freckles"].default_value, 0.9, places=5)
         self.assertGreater(gn.inputs["Melanin"].default_value, 0.8)
 
+    def test_rebuild_keeps_values_and_links_by_name(self):
+        """入力を一覧の途中に足した版へ上げても、グループ節点の値とつなぎは名前で引き継がれる(Blender は識別子で
+        引き継ぐので、そのままだと 1 つずつずれる)。"""
+        mat = api.apply(self.ob, age=30, tone=0.3)
+        gn = api.group_node(mat)
+        gn.inputs["Pores"].default_value = 2.5
+        keep = list(params.INPUTS)
+        try:
+            i = params.INPUT_NAMES.index("Blood")               # 色の区分の途中に 1 つ足す
+            params.INPUTS.insert(i, ("Probe", "F", 0.33, 0.0, 1.0, "Color", "試し", ""))
+            g = nodes.build_group()
+        finally:
+            params.INPUTS[:] = keep
+        self.assertEqual(gn.node_tree, g)
+        self.assertAlmostEqual(gn.inputs["Probe"].default_value, 0.33, places=5)      # 新しい入力は既定の値
+        self.assertAlmostEqual(gn.inputs["Pores"].default_value, 2.5, places=5)
+        self.assertAlmostEqual(gn.inputs["Melanin"].default_value, params.derive(age=30, tone=0.3)["Melanin"], places=5)
+        for z in params.ZONES:                                  # 場所の重みは同じ名前の属性につながったまま
+            links = gn.inputs[z].links
+            self.assertEqual(len(links), 1, z)
+            self.assertEqual(links[0].from_node.attribute_name, params.ZONE_ATTR[z])
+        self.assertEqual(gn.inputs["Position"].links[0].from_node.attribute_name, params.REST_ATTR)
+        self.assertTrue(gn.outputs["BSDF"].is_linked)
+
     def test_zone_nodes_read_vertex_groups(self):
         mat = api.apply(self.ob, age=30, tone=0.3)
         names = {n.attribute_name for n in mat.node_tree.nodes if n.bl_idname == "ShaderNodeAttribute"}

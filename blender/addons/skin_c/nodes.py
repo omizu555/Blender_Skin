@@ -276,6 +276,63 @@ def _interface(g):
                 s.hide_value = True
 
 
+# ---- 版を上げるときの引き継ぎ ---------------------------------------------------
+def _snapshot_users(tree):
+    """tree を使っているグループ節点の、入力の値とつなぎを名前で控える。
+
+    節点グループを差し替えると(user_remap)、Blender は入力を名前でなく識別子(作った順の番号)で引き継ぐ。入力を
+    一覧の途中に足した版へ上げると、値とつなぎが 1 つずつずれる(場所の重みの属性が隣の入力につながる)。
+    名前で控えておき、差し替えた後に _restore_users で戻す。"""
+    out = []
+    owners = [m.node_tree for m in bpy.data.materials if m.node_tree is not None]
+    owners += [g for g in bpy.data.node_groups if g != tree and g.bl_idname == "ShaderNodeTree"]
+    for nt in owners:
+        for n in nt.nodes:
+            if n.bl_idname != "ShaderNodeGroup" or n.node_tree != tree:
+                continue
+            vals, ins, outs = {}, [], []
+            for s in n.inputs:
+                if s.is_linked:
+                    ins += [(l.from_node.name, list(l.from_node.outputs).index(l.from_socket), s.name) for l in s.links]
+                elif hasattr(s, "default_value"):
+                    v = s.default_value
+                    vals[s.name] = v if isinstance(v, (int, float)) else tuple(v)
+            for s in n.outputs:
+                outs += [(s.name, l.to_node.name, list(l.to_node.inputs).index(l.to_socket)) for l in s.links]
+            out.append((nt, n.name, vals, ins, outs))
+    return out
+
+
+def _restore_users(snap, tree):
+    """差し替えた後のグループ節点に、控えた値とつなぎを名前で戻す。新しく増えた入力は既定の値にする。"""
+    defaults = {s.name: s.default_value for s in tree.interface.items_tree
+                if s.item_type == "SOCKET" and s.in_out == "INPUT" and hasattr(s, "default_value")}
+    for nt, node_name, vals, ins, outs in snap:
+        n = nt.nodes[node_name]
+        for s in list(n.inputs) + list(n.outputs):
+            for l in list(s.links):
+                nt.links.remove(l)
+        for frm, idx, name in ins:
+            s = n.inputs.get(name)
+            if s is not None and frm in nt.nodes:
+                nt.links.new(nt.nodes[frm].outputs[idx], s)
+        for name, to, idx in outs:
+            s = n.outputs.get(name)
+            if s is not None and to in nt.nodes:
+                nt.links.new(s, nt.nodes[to].inputs[idx])
+        for s in n.inputs:
+            if s.is_linked or not hasattr(s, "default_value"):
+                continue
+            v = vals.get(s.name, defaults.get(s.name))
+            if v is None:
+                continue
+            if isinstance(v, (int, float)):
+                s.default_value = v
+            else:
+                for i in range(min(len(v), len(s.default_value))):
+                    s.default_value[i] = v[i]
+
+
 # ---- 本体 ---------------------------------------------------------------------
 def build_group(name=GROUP):
     """節点グループを作って返す(同じ名前があれば作り直す)。"""
@@ -662,10 +719,12 @@ def build_group(name=GROUP):
     G.put(out.inputs["Normal"], n_detail)
     G.arrange()
 
-    if old is not None and old != g:                          # 古い版を使っている材質を新しい版へ
+    if old is not None and old != g:                          # 古い版を使っている材質を新しい版へ(値とつなぎは名前で)
+        snap = _snapshot_users(old)
         old.user_remap(g)
         bpy.data.node_groups.remove(old)
         g.name = name
+        _restore_users(snap, g)
     return g
 
 
