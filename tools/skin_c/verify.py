@@ -3,6 +3,8 @@
   python tools/skin_c/verify.py --tag i03 [--ab i02] [--only s1,s3] [--samples 128] [--no-review] [--no-render]
 
   --ab <前の tag>   前の絵と今の絵を、どちらが今かを伏せて見比べてもらう(伏せた比べ)。無ければ今の絵だけを採点。
+                    tag の代わりに、前の絵のフォルダの道筋も書ける(別の作業場の絵と比べるとき)。
+  --bench <dir>     確かめ用の頭のフォルダ(既定は tmp/skin_c/bench。別の作業場から使うときは元の作業場の道筋)
 出力: tmp/skin_c/runs/<tag>/(絵と render_log.txt)、tmp/skin_c/review/<tag>/(採点)。最後の行に点数(10 点満点)。
 """
 import argparse
@@ -19,7 +21,7 @@ RUNS = ROOT / "tmp" / "skin_c" / "runs"
 REVIEW = ROOT / "tmp" / "skin_c" / "review"
 
 
-def render(tag, names, meta, samples, views, extra):
+def render(tag, names, meta, samples, views, extra, bench):
     out = RUNS / tag
     out.mkdir(parents=True, exist_ok=True)
     log = out / "render_log.txt"
@@ -27,7 +29,7 @@ def render(tag, names, meta, samples, views, extra):
     for n in names:
         t0 = time.time()
         cmd = [BLENDER, "-b", "--factory-startup", "-P", str(ROOT / "tools" / "skin_c" / "bench_render.py"), "--",
-               "--blend", str(BENCH / n / "scene.blend"), "--out", str(out), "--name", n,
+               "--blend", str(bench / n / "scene.blend"), "--out", str(out), "--name", n,
                "--master", json.dumps(meta[n]["master"]), "--views", views, "--samples", str(samples),
                "--ev", str(meta[n].get("ev", 0.0))] + extra
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -55,18 +57,22 @@ def main():
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--model", default="")
     ap.add_argument("--extra", default="", help="bench_render.py に足す引数(空白区切り)")
+    ap.add_argument("--bench", default=str(BENCH))
     a = ap.parse_args()
-    meta = json.loads((BENCH / "subjects.json").read_text(encoding="utf-8"))
+    bench = Path(a.bench).resolve()
+    meta = json.loads((bench / "subjects.json").read_text(encoding="utf-8"))
     names = [n for n in a.only.split(",") if n] or list(meta)
     if not a.no_render:
-        if not render(a.tag, names, meta, a.samples, a.views, a.extra.split()):
+        if not render(a.tag, names, meta, a.samples, a.views, a.extra.split(), bench):
             print("[verify] 描画に失敗した人物があります")
             return 1
     if a.no_review:
         return 0
-    cmd = [sys.executable, str(ROOT / "tools" / "skin_c" / "review.py"), "--tag", a.tag]
+    cmd = [sys.executable, str(ROOT / "tools" / "skin_c" / "review.py"), "--tag", a.tag,
+           "--subjects", str(bench / "subjects.json")]
     if a.ab:
-        cmd += ["ab", "--dir", str(RUNS / a.tag), "--dir2", str(RUNS / a.ab)]
+        prev = Path(a.ab) if Path(a.ab).is_dir() else RUNS / a.ab
+        cmd += ["ab", "--dir", str(RUNS / a.tag), "--dir2", str(prev)]
         if a.seed is not None:
             cmd += ["--seed", str(a.seed)]
     else:
