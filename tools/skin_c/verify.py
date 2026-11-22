@@ -4,11 +4,14 @@
 
   --ab <前の tag>   前の絵と今の絵を、どちらが今かを伏せて見比べてもらう(伏せた比べ)。無ければ今の絵だけを採点。
                     tag の代わりに、前の絵のフォルダの道筋も書ける(別の作業場の絵と比べるとき)。
+  --repeat N        伏せた比べを N 回、別々の確かめ役に同時に頼み、点を平均する(確かめ役の点は 1 回ごとに ±0.2 ほど
+                    揺れる)。A と B の並びは 1 回ごとに入れ替える。答えは review/<tag>、review/<tag>_r2 ... に入る。
   --bench <dir>     確かめ用の頭のフォルダ(既定は tmp/skin_c/bench。別の作業場から使うときは元の作業場の道筋)
 出力: tmp/skin_c/runs/<tag>/(絵と render_log.txt)、tmp/skin_c/review/<tag>/(採点)。最後の行に点数(10 点満点)。
 """
 import argparse
 import json
+import random
 import subprocess
 import sys
 import time
@@ -58,6 +61,7 @@ def main():
     ap.add_argument("--model", default="")
     ap.add_argument("--extra", default="", help="bench_render.py に足す引数(空白区切り)")
     ap.add_argument("--bench", default=str(BENCH))
+    ap.add_argument("--repeat", type=int, default=1)
     a = ap.parse_args()
     bench = Path(a.bench).resolve()
     meta = json.loads((bench / "subjects.json").read_text(encoding="utf-8"))
@@ -68,33 +72,54 @@ def main():
             return 1
     if a.no_review:
         return 0
-    cmd = [sys.executable, str(ROOT / "tools" / "skin_c" / "review.py"), "--tag", a.tag,
-           "--subjects", str(bench / "subjects.json")]
-    if a.ab:
-        prev = Path(a.ab) if Path(a.ab).is_dir() else RUNS / a.ab
-        cmd += ["ab", "--dir", str(RUNS / a.tag), "--dir2", str(prev)]
-        if a.seed is not None:
-            cmd += ["--seed", str(a.seed)]
-    else:
-        cmd += ["single", "--dir", str(RUNS / a.tag)]
-    cmd += ["--views", a.views]
-    if a.only:
-        cmd += ["--only", a.only]
-    if a.model:
-        cmd += ["--model", a.model]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    print(r.stdout[-3000:])
-    if r.returncode != 0:
-        print(r.stderr[-1500:])
+    repeat = max(1, a.repeat) if a.ab else 1
+    tags = [a.tag] + [f"{a.tag}_r{i}" for i in range(2, repeat + 1)]
+    first_flip = random.Random(a.seed).random() < 0.5
+    procs = []
+    for i, tag in enumerate(tags):
+        cmd = [sys.executable, str(ROOT / "tools" / "skin_c" / "review.py"), "--tag", tag,
+               "--subjects", str(bench / "subjects.json")]
+        if a.ab:
+            prev = Path(a.ab) if Path(a.ab).is_dir() else RUNS / a.ab
+            cmd += ["ab", "--dir", str(RUNS / a.tag), "--dir2", str(prev), "--flip", str(int(first_flip ^ (i % 2 == 1)))]
+        else:
+            cmd += ["single", "--dir", str(RUNS / a.tag)]
+        cmd += ["--views", a.views]
+        if a.only:
+            cmd += ["--only", a.only]
+        if a.model:
+            cmd += ["--model", a.model]
+        procs.append(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                      encoding="utf-8", errors="replace"))
+    results = []
+    for tag, p in zip(tags, procs):
+        so, se = p.communicate()
+        print(so[-3000:])
+        if p.returncode != 0:
+            print(se[-1500:])
+            print(f"[verify] 確かめ役の答えが得られませんでした({tag})")
+            continue
+        results.append(json.loads((REVIEW / tag / "result.json").read_text(encoding="utf-8")))
+    if not results:
         return 1
-    res = json.loads((REVIEW / a.tag / "result.json").read_text(encoding="utf-8"))
-    if a.ab:
-        now, prev = res.get("dir") or {}, res.get("dir2") or {}
-        print(f"[verify] 今 {now.get('score')}(写実さ {now.get('realism')}) 前 {prev.get('score')}(写実さ {prev.get('realism')})"
-              f" 良いほうの数 {res.get('better_count')}")
-        print(now.get("score"))
-    else:
-        print(res.get("score"))
+    if not a.ab:
+        print(results[0].get("score"))
+        return 0
+
+    def mean(side, key):
+        vals = [r[side][key] for r in results if isinstance((r.get(side) or {}).get(key), (int, float))]
+        return round(sum(vals) / len(vals), 3) if vals else None
+
+    count = {}
+    for r in results:
+        for k, v in (r.get("better_count") or {}).items():
+            count[k] = count.get(k, 0) + v
+    if len(results) > 1:
+        each = "、".join(f"{(r.get('dir') or {}).get('score')} 対 {(r.get('dir2') or {}).get('score')}" for r in results)
+        print(f"[verify] 1 回ごとの 今 対 前: {each}")
+    print(f"[verify] 今 {mean('dir', 'score')}(写実さ {mean('dir', 'realism')}) 前 {mean('dir2', 'score')}"
+          f"(写実さ {mean('dir2', 'realism')}) 良いほうの数 {count}")
+    print(mean("dir", "score"))
     return 0
 
 

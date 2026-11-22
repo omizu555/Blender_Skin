@@ -124,6 +124,8 @@ def main():
     ap.add_argument("--only", default="", help="人物を絞る(s1,s3 など)")
     ap.add_argument("--views", default="face,cheek")
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--flip", type=int, default=-1,
+                    help="伏せた比べの並び: 0 なら --dir を A に、1 なら --dir2 を A に(既定は乱数で決める)")
     ap.add_argument("--max-px", type=int, default=1200)
     ap.add_argument("--model", default="")
     ap.add_argument("--note", default="", help="問いに足す一文(何を見てほしいか。見立ては書かない)")
@@ -149,7 +151,7 @@ def main():
         prompt = SINGLE.format(subjects=subj_text, views=view_text)
     else:
         s2 = find_images(a.dir2, names, views)
-        flip = random.Random(a.seed).random() < 0.5
+        flip = bool(a.flip) if a.flip in (0, 1) else random.Random(a.seed).random() < 0.5
         A, B = (s2, s1) if flip else (s1, s2)
         for k, p in A:
             put(p, img / f"A_{k}.jpg", a.max_px)
