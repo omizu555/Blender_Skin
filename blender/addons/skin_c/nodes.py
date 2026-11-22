@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 18
+VERSION = 19
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -375,14 +375,14 @@ def build_group(name=GROUP):
     # ---- しわ(向きのある溝)----
     # 頂点の属性の位相(しわを横切る向きに、しわ 1 本ごとに 1 増える)から作る。溝は位相の等高線に沿って走る。
     # 場所ごとの出はじめ(Onset)を超えた分だけ出て、全体は Wrinkles に比例して深くなる。
-    # 等間隔で同じ深さの線は、木目・指紋・櫛に見えた(確かめ役 i02)。1 本ごとに位置・深さ・太さ・長さを変え、途中で
-    # 途切れさせる
+    # 等間隔で同じ深さの線は、木目・指紋・櫛・罫線に見えた(確かめ役 i02、r2_2)。1 本ごとに位置・揺れ・深さ・幅・
+    # 年の取り方を変え、何本かはごく浅くし、途中で途切れさせる
     G.section("しわ")
     wu, ww, won, wk = (G.inp("Wrinkle Phase"), G.inp("Wrinkle Weight"), G.inp("Wrinkle Onset"),
                        G.inp("Wrinkle Warp"))
-    # 波打ち: 18 mm のゆるい曲がりと 4 mm の細かい揺れ。12 mm で 1/4 周期ずらすと、額と首の線が波打つ帯に見えた
-    # (確かめ役 i06、r2_1)
-    wwarp = G.mul(G.add(G.mul(G.centered(G.noise(G.offset(P, (5.0, 41.0, 77.0)), 1 / 18.0, 1.0, 0.5)), 0.16),
+    # 波打ち: 全部のしわに同じに掛かる、ゆるい大きな曲がり(22 mm)と細かい揺れ(4 mm)。番号を数える前に掛けるので
+    # 線は切れない。12 mm で 1/4 周期ずらすと、額と首の線が波打つ帯に見えた(確かめ役 i06、r2_1)
+    wwarp = G.mul(G.add(G.mul(G.centered(G.noise(G.offset(P, (5.0, 41.0, 77.0)), 1 / 22.0, 1.0, 0.5)), 0.24),
                         G.mul(G.centered(G.noise(G.offset(P, (31.0, 7.0, 55.0)), 1 / 4.0, 1.0, 0.5)), 0.035)), wk)
     wph = G.add(wu, wwarp)
     wf = G.math("FRACT", wph)
@@ -394,32 +394,57 @@ def build_group(name=GROUP):
         G.put(n.inputs["W"], G.madd(wcell, mul, add))
         return n.outputs["Value"]
 
-    wc = G.madd(G.mul(G.centered(line_rand(5.13, 3.0)), wk), 0.20, 0.5)      # 溝の位置(周期の中の 0.3〜0.7)
-    wd = G.math("ABSOLUTE", G.sub(wf, wc))                                   # 溝の底からの距離(周期)
-    line_depth = G.mix(wk, 1.0, G.madd(line_rand(7.31, 0.0), 0.6, 0.5))      # 1 本ごとの深さ 0.5〜1.1
+    # 1 本ごとの雑音の場所(しわの番号でずらす)。となりの線と別の揺れ・途切れになり、線どうしが平行でなくなる
+    pl = G.offset(P, G.vmath("SCALE", (13.1, 7.7, 5.3), scale=wcell))
+    wave1 = G.centered(G.noise(G.offset(pl, (25.0, 4.0, 37.0)), 1 / 14.0, 1.0, 0.5))
+    # 溝の位置: 1 本ごとのずれ(±0.12)と 1 本ごとのゆるい揺れ(14 mm、±0.04 ほど)。周期の中の 0.3〜0.7 に収める(溝の
+    # 裾が升目の境を越えると、そこで線が切れる)。揺れを 9 mm・±0.08 にすると、首と額の線がくねくねした(首は周期が
+    # 16 mm と大きいので、同じ割合でも揺れが 1.3 mm になる)
+    wc = G.add(0.5, G.mul(wk, G.add(G.mul(G.centered(line_rand(5.13, 3.0)), 0.12), G.mul(wave1, 0.08))))
+    ws = G.sub(wf, wc)                                                       # 溝の底からの符号つきの距離(周期)
+    wd = G.math("ABSOLUTE", ws)
+    line_depth = G.mix(wk, 1.0, G.madd(line_rand(7.31, 0.0), 0.75, 0.45))    # 1 本ごとの深さ 0.45〜1.2
+    # まばら: 並んだしわ(乱れの大きい場所)は、4 本に 1 本ほどをごく浅くする(全部の線が出ると罫線・櫛に見えた)
+    drop = G.mix(G.smooth(wk, 0.5, 0.9), 1.0, G.madd(G.smooth(line_rand(9.07, 31.0), 0.08, 0.32), 0.7, 0.3))
     half = G.mix(wk, 0.22, G.madd(line_rand(2.77, 17.0), 0.12, 0.14))        # 溝の半分の幅(周期の 14〜26%)
-    cut = G.mul(wk, line_rand(3.17, 11.0), 0.45)                             # 長さ(重みの低い端を、線ごとの高さで切る)
-    ww_l = G.mx(G.div(G.sub(ww, cut), G.inv(cut)), 0.0)
-    wbreak = G.mix(wk, 1.0, G.clamp01(G.madd(G.noise(G.offset(P, (88.0, 12.0, 6.0)), 1 / 13.0, 1.0, 0.5), 2.4, -0.2)))
+    # 途切れ: 1 本ごとに別の雑音(11 mm)で、途中で浅くなって消える
+    fade = G.noise(G.offset(pl, (88.0, 12.0, 6.0)), 1 / 11.0, 1.0, 0.5)
+    wbreak = G.mix(wk, 1.0, G.clamp01(G.madd(fade, 3.2, -0.75)))
+    # 1 本ごとの年の取り方(出はじめと、外へ伸びる長さが変わる)。Wrinkles の 0.75〜1.25 倍で出はじめを比べる
+    wlvl = G.mul(G.inp("Wrinkles"), G.mix(wk, 1.0, G.madd(line_rand(3.17, 11.0), 0.5, 0.75)))
     wbase = G.mul(G.smooth(G.inp("Wrinkles"), won, G.add(won, 0.5)), G.inp("Wrinkles"))
-    wamt = G.mul(wbase, ww_l, line_depth, wbreak)
+    # 深さは Wrinkles に比例より少し急に増やす(0.65 + 0.6 × Wrinkles 倍。75 歳の顔が 65 歳に見えた。確かめ役 r2_3)
+    wamt = G.mul(G.smooth(wlvl, won, G.add(won, 0.5)), G.inp("Wrinkles"), G.madd(G.inp("Wrinkles"), 0.6, 0.65),
+                 ww, line_depth, drop, wbreak)
     # 溝の形: やわらかい広い溝の底に、細く鋭い折れ目を足す。広い溝だけ(底が丸い)だと、太い紐・血管・彫った溝に見えた
     # (確かめ役 i06、i07、r2_1)。細い折れ目だけにすると、顔全体の構図で、肌に鉛筆で引いた線に見えた(肌の中で散る光が
-    # 浅い広いくぼみの陰を消すので、広い溝の陰は色でも足す)
+    # 浅い広いくぼみの陰を消すので、広い溝の陰は色でも足す)。折れ目は深いしわにだけ出す(浅いしわの細い折れ目は、
+    # 描いた線・引っかき傷に見えた。確かめ役 r2_2)
     groove = G.smooth(wd, half, 0.0)
     ridge = G.smooth(wd, half, 0.5)                               # 溝と溝の間(盛り上がる所)
-    crease = G.math("POWER", G.clamp01(G.sub(1.0, G.div(wd, G.mul(half, G.mix(wk, 0.45, 0.28))))), 2.0)   # 幅は溝の 3〜4 割
+    crease = G.mul(G.math("POWER", G.clamp01(G.sub(1.0, G.div(wd, G.mul(half, G.mix(wk, 0.45, 0.28))))), 2.0),
+                   G.smooth(wamt, 0.05, 0.35))                    # 幅は溝の 3〜4 割
     wr = G.mul(groove, wamt)
-    h_wr = G.add(G.mul(G.add(G.mul(groove, -0.85), G.mul(crease, -0.22)), wamt), G.mul(ridge, wbase, ww, 0.15))
+    # ひだ(ほうれい線、口角の溝。乱れの小さい 1 本の溝): 位相の大きい側(頬の側)の肉が、溝へかぶさる段にする。溝だけ
+    # だと「細い 1 本の折れ線だけで、周りの肉のたるみと影がない」と言われた(確かめ役 r2_2)。かぶさる側は溝のきわで高く、
+    # 4 mm ほどで元の高さへ戻る。反対の側(唇の側)には、やわらかい陰を 3 mm ほど広げる
+    fold = G.smooth(wk, 0.38, 0.32)
+    wfold = G.mul(G.mn(G.mul(wbase, ww), 1.2), fold)
+    pad = G.mul(G.smooth(ws, -0.05, 0.22), G.smooth(ws, 0.5, 0.25))
+    h_wr = G.add(G.mul(G.add(G.mul(groove, -1.1), G.mul(crease, -0.24)), wamt), G.mul(ridge, wbase, ww, 0.15),
+                 G.mul(pad, wfold, 0.32))
     # 溝の中の陰(底の折れ目で濃く、両側へ薄れる)。広い溝を一様に暗くすると色の帯に見えた
-    wshade = G.mul(G.add(G.mul(crease, 0.20), G.mul(groove, groove, 0.18)), G.mn(wamt, 1.0))
+    wshade = G.add(G.mul(G.add(G.mul(crease, 0.20), G.mul(groove, groove, 0.18)), G.mn(wamt, 1.0)),
+                   G.mul(G.smooth(ws, -0.42, 0.02), G.smooth(ws, 0.06, -0.02), wfold, 0.13))
     # 小じわ: しわと同じ向きの、間隔も太さも不ぞろいな細い線(位相の 1 次元の雑音の谷)と、斜めに交わる細い線
     fn = G.node("ShaderNodeTexNoise", noise_dimensions="1D")
     G.put(fn.inputs["W"], G.add(G.mul(wu, 2.2), G.mul(wwarp, 2.5), 17.0))
     G.put(fn.inputs["Scale"], 1.0)
     G.put(fn.inputs["Detail"], 1.0)
     fmask = G.clamp01(G.madd(G.noise(G.offset(P, (33.0, 71.0, 9.0)), 1 / 7.0, 2.0, 0.5), 2.2, -0.5))
-    fine_dir = G.mul(G.smooth(G.math("ABSOLUTE", G.sub(fn.outputs["Factor"], 0.5)), 0.07, 0.0), G.clamp01(G.mul(ww, 1.5)), fmask)
+    # ひだ(ほうれい線)や眉間では出さない(溝に沿った細い平行の線が、櫛でひいた筋に見えた。確かめ役 r2_2)
+    fine_dir = G.mul(G.smooth(G.math("ABSOLUTE", G.sub(fn.outputs["Factor"], 0.5)), 0.07, 0.0), G.clamp01(G.mul(ww, 1.5)), fmask,
+                     G.smooth(wk, 0.45, 0.7))
     cwarp = G.mul(G.centered(G.noise(G.offset(P, (61.0, 39.0, 18.0)), 1 / 5.0, 2.0, 0.5)), 0.6)
     cn1 = G.node("ShaderNodeTexNoise", noise_dimensions="1D")
     G.put(cn1.inputs["W"], G.add(G.vmath("DOT_PRODUCT", P, (0.26, 0.0, 0.26), out=1), cwarp))
@@ -433,6 +458,27 @@ def build_group(name=GROUP):
                   G.inp("Fine Wrinkles"), 0.4, cmask)
     fine_w = G.mul(G.add(fine_dir, cross), not_lips)
     h_fine = G.mul(fine_w, G.inp("Fine Wrinkles"), -0.14)
+    # ちりめんじわ(高齢の薄い肌): 斜め下へ流れる細い溝の 2 組が浅い角度で交わり、細長い菱形になる。60 代から出はじめ、
+    # 75 歳で全部出る。深いしわの間の面が若い肌のままだと「75 歳の頬が 50 代のなめらかさ」と言われた(確かめ役 r2_3)
+    crepe_amt = G.smooth(G.inp("Fine Wrinkles"), 0.45, 1.0)
+    # 向きは 16 mm の雑音でゆるく変え(まっすぐ平行だと木目・さざ波に見える)、6 mm の雑音で細かく揺らす
+    kwarp = G.add(G.mul(G.centered(G.noise(G.offset(P, (21.0, 57.0, 33.0)), 1 / 6.0, 2.0, 0.5)), 0.9),
+                  G.mul(G.centered(G.noise(G.offset(P, (63.0, 9.0, 81.0)), 1 / 16.0, 1.0, 0.5)), 3.0))
+
+    def crepe_lines(vec, off):
+        n = G.node("ShaderNodeTexNoise", noise_dimensions="1D")
+        G.put(n.inputs["W"], G.add(G.vmath("DOT_PRODUCT", P, vec, out=1), kwarp, off))
+        G.put(n.inputs["Scale"], 1.0)
+        G.put(n.inputs["Detail"], 1.0)
+        return G.smooth(G.math("ABSOLUTE", G.sub(n.outputs["Factor"], 0.5)), 0.10, 0.0)
+
+    # 8 mm の雑音で出る所と出ない所を作り、2.5 mm の雑音で線を短く切る
+    kmask = G.mul(G.clamp01(G.madd(G.noise(G.offset(P, (77.0, 13.0, 5.0)), 1 / 8.0, 2.0, 0.5), 2.2, -0.45)),
+                  G.clamp01(G.madd(G.noise(G.offset(P, (9.0, 44.0, 71.0)), 1 / 2.5, 2.0, 0.5), 2.6, -0.5)))
+    kzone = G.clamp01(G.sub(1.0, G.add(lips, nail, G.mul(nose, 0.8), G.mul(forehead, 0.5), G.mul(eye, 0.5))))
+    crepe = G.mul(G.add(crepe_lines((0.8, 0.0, 0.8), 0.0), G.mul(crepe_lines((0.28, 0.0, 1.0), 41.0), 0.7)),
+                  crepe_amt, kmask, kzone)
+    h_crepe = G.mul(crepe, -0.12)
 
     # ---- 色素(メラニン u と血 v)----
     G.section("色素")
@@ -589,7 +635,8 @@ def build_group(name=GROUP):
     # 試したこと: 升目の縁を細い線のまま深く彫ると、照りの中で干上がった泥や陶器のひびに見えた(t1、確かめ役 b0)。
     # 丘を丸く盛ると(1.1 mm の丸い丘)、斜めの光で鳥肌・紙やすりのような粒に見えた(tmp/skin_c/t5/kf_cmp.jpg)
     micro_zone = G.clamp01(G.sub(1.0, G.add(lips, nail, G.mul(eye, 0.3))))
-    p_rot = G.rotate(P, (0.5, 0.9, 0.3))
+    # 高齢の肌は、たるみできめが縦に流れる(皮丘が縦長になる。ちりめんじわの量で 1.5 倍まで)
+    p_rot = G.rotate(G.vmath("MULTIPLY", P, G.comb(1.0, 1.0, G.madd(crepe_amt, -0.33, 1.0))), (0.5, 0.9, 0.3))
     c1 = G.voronoi(p_rot, 1 / 0.42, feature="DISTANCE_TO_EDGE", rand=0.6)
     c2 = G.voronoi(G.offset(p_rot, (31.0, 7.0, 19.0)), 1 / 1.3, feature="DISTANCE_TO_EDGE", rand=0.75)
     plateau = G.smooth(c1.outputs["Distance"], 0.0, 0.26)
@@ -599,7 +646,9 @@ def build_group(name=GROUP):
     hill = G.centered(G.noise(G.offset(P, (13.0, 29.0, 71.0)), 1 / 0.9, 3.0, 0.6))
     grain = G.centered(G.noise(G.offset(P, (83.0, 5.0, 41.0)), 1 / 0.16, 2.0, 0.5))
     patch = G.madd(G.noise(G.offset(P, (59.0, 67.0, 3.0)), 1 / 4.0, 2.0, 0.5), 0.8, 0.6)      # 場所ごとの強弱 0.6〜1.4
-    h_micro = G.mul(G.add(G.mul(plateau, 0.06), G.mul(lines, -0.06), G.mul(hill, 0.06), G.mul(grain, 0.012)),
+    # ちりめんじわの出る肌は、皮丘の丸い粒を弱める(細い溝の流れが主になる)
+    h_micro = G.mul(G.add(G.mul(plateau, G.madd(crepe_amt, -0.03, 0.06)), G.mul(lines, -0.06), G.mul(hill, 0.06),
+                          G.mul(grain, 0.012)),
                     micro_zone, patch, G.inp("Micro Relief"))
 
     # 唇の縦の筋: 上下に長い雑音(ln。場所の節で作った)の谷
@@ -609,7 +658,7 @@ def build_group(name=GROUP):
     h_lip = G.mul(lip_lines, lips, G.madd(lip_core, 0.75, 0.25), G.inp("Lip Lines"), -0.06)
 
     h_macro = G.mul(G.add(h_wr, G.mul(mole, m3, 0.12)), G.inp("Bump Strength"))
-    height = G.add(h_macro, G.mul(G.add(h_pore, h_micro, h_fine, h_lip), G.inp("Bump Strength")))
+    height = G.add(h_macro, G.mul(G.add(h_pore, h_micro, h_fine, h_crepe, h_lip), G.inp("Bump Strength")))
     bump0 = G.node("ShaderNodeBump")
     G.put(bump0.inputs["Strength"], 1.0)
     G.put(bump0.inputs["Filter Width"], 0.5)
@@ -630,7 +679,7 @@ def build_group(name=GROUP):
     # ---- 照り ----
     G.section("照り")
     cav = G.clamp01(G.add(G.mul(pore, 0.9), G.mul(furrow, micro_zone, 0.25), G.mul(fine_w, G.inp("Fine Wrinkles"), 0.3),
-                          G.mul(wr, 0.6)))
+                          G.mul(wr, 0.6), G.mul(crepe, 0.3)))
     # 粗さと皮脂のむら(3 mm と 1.2 mm)。照りを一枚の膜にしない
     rv = G.centered(G.noise(G.offset(P, (7.0, 77.0, 13.0)), 1 / 3.2, 2.0, 0.5))
     rv2 = G.centered(G.noise(G.offset(P, (47.0, 21.0, 63.0)), 1 / 1.2, 2.0, 0.5))

@@ -225,6 +225,45 @@ class TestApply(unittest.TestCase):
         self.assertGreater(int((w > 0.3).sum()), 300)           # 顔と首にしわの場所がある
         self.assertLess(int((w > 0.01).sum()), 4000)            # 体には無い
         self.assertTrue(0.0 <= float(vals["skc_wr_on"].min()) and float(vals["skc_wr_on"].max()) <= 0.9)
+        # 受け持つ場所の違う頂点が 1 つの面にあるとき(面の中で位相が飛ぶ)、その面の頂点の重みは 0
+        co = zones._basis(body).copy()
+        co[:, 2] -= float(co[:, 2].min()) + 0.02414
+        faces = zones._faces(me)
+        u, w2, _on, _k, owner = zones.wrinkle_fields(co, faces=faces, with_owner=True)
+        np.testing.assert_allclose(w2, w, atol=1e-6)            # 属性に書かれた値と同じ
+        f = np.where(faces < 0, faces[:, :1], faces)
+        mixed = (owner[f] != owner[f][:, :1]).any(1)
+        self.assertGreater(int(mixed.sum()), 100)
+        self.assertEqual(float(w2[f[mixed]].max()), 0.0)
+        # しわのある面の中では、位相はなだらか(3.5 本より飛ばない)。目尻(扇の中心のそばで向きが急に回る)と、
+        # 助けの形の大きな面(描くときは隠れる)は除く
+        size = np.linalg.norm(co[f].max(1) - co[f].min(1), axis=1)
+        same = ~mixed & (w2[f].max(1) > 0.02) & (owner[f[:, 0]] != 2) & (size < 0.02)
+        self.assertGreater(int(same.sum()), 200)
+        self.assertLess(float((u[f[same]].max(1) - u[f[same]].min(1)).max()), 3.5)
+        # 左右で別のしわ: 目尻は、体の左(+x)だけ位相に 17 が足される(1 本ごとの乱数が左右で別になる)
+        crow = (owner == 2) & (w2 > 0.3)
+        left, right = crow & (co[:, 0] > 0), crow & (co[:, 0] < 0)
+        self.assertGreater(int(left.sum()), 5)
+        self.assertEqual(int(left.sum()), int(right.sum()))
+        self.assertGreater(float(u[left].min()), 10.0)
+        self.assertLess(float(u[right].max()), 7.0)
+
+    def test_wrinkle_owner_spreads_over_faces(self):
+        """しわの場所の受け持ち: 重みのある頂点と同じ面の、重みのない頂点は、その場所の位相をもらう(面の中で位相が
+        飛ばない)。辺だけで切る前の作りは、四角い面の対角の頂点に重みが残った。"""
+        # 首の高さの 3 x 3 の升目(頂点 16 個)。下の 2 段は首のしわの場所、いちばん上の段は受け持ちの外
+        zs = (1.420, 1.436, 1.4515, 1.468)
+        co = np.array([[(ix - 1.5) * 0.004, -0.05, zz] for zz in zs for ix in range(4)], np.float32)
+        faces = np.array([[r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c]
+                          for r in range(3) for c in range(3)], np.int32)
+        u, w, _on, _k, owner = zones.wrinkle_fields(co, faces=faces, with_owner=True)
+        self.assertTrue(np.all(owner[:8] == owner[0]) and owner[0] >= 0)          # 下の 2 段は首
+        self.assertGreater(float(w[:4].min()), 0.3)
+        self.assertTrue(np.all(owner[8:12] == owner[0]))                        # 3 段目は首の受け持ちに入った
+        np.testing.assert_allclose(u[8:12], co[8:12, 2] / 0.016, rtol=1e-5)     # 位相は首の式(高さ / 16 mm)
+        mixed = (owner[faces] != owner[faces][:, :1]).any(1)
+        self.assertEqual(float(w[faces[mixed]].max()) if mixed.any() else 0.0, 0.0)
 
     def test_lip_depth_on_a_grid(self):
         """唇の奥行き: 縁(肌との境)の頂点は 0.5、中へ入るほど 1 に近づく。唇の外は 0 のまま。"""
