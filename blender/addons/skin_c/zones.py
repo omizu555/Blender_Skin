@@ -6,6 +6,7 @@
     頂点の番号と元の形(Basis)は同じなので、元の形の上の位置で決める。唇・耳・爪は MPFB が付ける頂点グループ
     (lips、ears、fingernails、toenails)があればそれを使う。
   - ほかのメッシュは、同じ名前の頂点グループ(skc_cheek など)を作って重みで塗る。
+  - 唇の重み skc_lips は、0.5 が唇の縁(肌との境)、1 が唇の奥(口の合わせ目の側)と読む(lip_depth)。
 """
 import bpy
 import numpy as np
@@ -67,25 +68,67 @@ def _group(obj, names):
     return w
 
 
-LIP_GRADES = (0.5, 0.75, 0.9)
+# ---- 唇の奥行き(hm08)---------------------------------------------------------
+# 唇の重み skc_lips は、唇の縁(肌との境)で 0.5、口の合わせ目のほうへ入るほど 1 に近づく値にする。材質は、0.5 を
+# 超えた分を「縁からの奥行き」として読み、縁は肌に近い薄い色、奥は血の透けた濃い色にする(一様な色の唇は、口紅か
+# プラスチックに見えた)。手で塗る形でも同じ読み方になる(塗りの縁のぼけが奥行きになる)。
+# MPFB の頂点グループは 0 か 1 で、そのまま使うと色が縁の外の面へ 2〜3 mm にじむ。
+_LIP_DEPTH_MM = 12.0        # 口の中央で、縁から合わせ目までの道のり(元の形で上唇 14 mm、下唇 15 mm)より少し短く
+_LIP_HALF_WIDTH = 0.0285    # 口角までの幅の半分(m)。口角へ向けて奥行きの物差しを縮める
 
 
-def ring_grade(w, edges, grades=LIP_GRADES):
-    """0 か 1 の重み w に、縁からの輪の数(辺の数の距離)で段をつける。縁の頂点 0.5、1 つ内 0.75、2 つ内 0.9、その内 1。
-    唇は MPFB の頂点グループが 0 か 1 で、そのまま使うと色が縁の外の面へ 2〜3 mm にじむ。縁を 0.5 にして、材質の側で
-    0.5 のまわりの狭い幅で切り替える(nodes.py)。内側ほど 1 に近いので、唇の内側の色の差にも使う。"""
-    inside = np.asarray(w) > 0.5
-    a, b = np.asarray(edges)[:, 0], np.asarray(edges)[:, 1]
-    ring = np.full(len(inside), len(grades), np.int32)
-    cross = inside[a] != inside[b]
-    ring[a[cross & inside[a]]] = 0
-    ring[b[cross & inside[b]]] = 0
-    for k in range(1, len(grades)):
-        for s, t in ((a, b), (b, a)):
-            m = (ring[s] == k - 1) & inside[t] & (ring[t] > k)
-            ring[t[m]] = k
-    table = np.append(np.asarray(grades, np.float32), np.float32(1.0))
-    return np.where(inside, table[ring], 0.0).astype(np.float32)
+def lip_depth(co, lips, edges):
+    """唇の頂点グループの重み lips(頂点ごと)から、縁で 0.5、奥で 1 の重みを作る。
+    co は元の形の頂点の位置、edges は辺の両端の頂点の番号 (m, 2)。唇の頂点が辺でつながっていなければ lips を返す。"""
+    import heapq
+    inl = lips > 0.5
+    e = np.asarray(edges)
+    if not inl.any() or not len(e):
+        return lips
+    e = e[inl[e[:, 0]] | inl[e[:, 1]]]
+    nb = {}
+    for i, j in e.tolist():
+        nb.setdefault(i, []).append(j)
+        nb.setdefault(j, []).append(i)
+    border = [i for i in np.nonzero(inl)[0].tolist() if any(not inl[j] for j in nb.get(i, ()))]
+    if not border:
+        return lips
+    # 縁の頂点は、肌との境の輪と、口の中の側の輪に分かれる。前(−y)にあるほうが肌との境
+    comp, rings = {}, []
+    bset = set(border)
+    for s in border:
+        if s in comp:
+            continue
+        ring, stack = [], [s]
+        comp[s] = len(rings)
+        while stack:
+            i = stack.pop()
+            ring.append(i)
+            for j in nb[i]:
+                if j in bset and j not in comp:
+                    comp[j] = len(rings)
+                    stack.append(j)
+        rings.append(ring)
+    outer = min(rings, key=lambda r: float(co[r, 1].mean()))
+    dist = {i: 0.0 for i in outer}
+    heap = [(0.0, i) for i in outer]
+    while heap:                                            # 肌との境からの道のり(唇の頂点の中だけを通る)
+        d, i = heapq.heappop(heap)
+        if d > dist[i]:
+            continue
+        for j in nb[i]:
+            if not inl[j]:
+                continue
+            nd = d + float(np.linalg.norm(co[i] - co[j]))
+            if nd < dist.get(j, 1e9):
+                dist[j] = nd
+                heapq.heappush(heap, (nd, j))
+    out = np.array(lips, np.float32)
+    xmid = float(co[inl, 0].mean())
+    for i, d in dist.items():
+        taper = np.sqrt(max(0.06, 1.0 - ((co[i, 0] - xmid) / _LIP_HALF_WIDTH) ** 2))
+        out[i] = lips[i] * (0.5 + 0.5 * min(1.0, d / (_LIP_DEPTH_MM * 0.001 * taper)))
+    return out
 
 
 def _write(obj, name, w):
@@ -246,7 +289,7 @@ def ensure(obj, force=False):
     if lips is None:
         lips = _smooth(_blob(co, _LIPS["c"], _LIPS["r"], _LIPS["y"]) * 1.6 - 0.3)
     else:
-        lips = ring_grade(lips, edges)
+        lips = lip_depth(co, lips, edges)
     ears = _group(obj, ("ears",))
     if ears is None:
         ears = ((np.abs(co[:, 0]) > 0.071) & (co[:, 2] > 1.50) & (co[:, 2] < 1.56) & (co[:, 1] < -0.015)

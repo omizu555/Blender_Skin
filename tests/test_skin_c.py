@@ -49,6 +49,27 @@ class TestBiophys(unittest.TestCase):
         self.assertTrue(36 <= L <= 48, L)
         self.assertTrue(a > 6 and b > 9, (a, b))
 
+    def test_flush_is_red_not_mauve(self):
+        """血を増やすと赤くなり(a* が上がる)、黄みはあまり落ちない。血を真皮の全部に一様に入れる前の作りは、
+        b* が a* の 2 倍落ちて藤色に寄った(頬の赤みが薄紫、唇が桃色に見えた)。"""
+        u = params.melanin_u(0.15)
+        d = lab(biophys.albedo(u, 0.60)) - lab(biophys.albedo(u, 0.42))
+        self.assertLess(d[0], -2.0)
+        self.assertGreater(d[1], 4.0)
+        self.assertGreater(d[2], -4.0)
+        old = {"vessel_mm": None, "epi_blood": 0.0, "oxy": 0.75}
+        d0 = lab(biophys.albedo(u, 0.60, **old)) - lab(biophys.albedo(u, 0.42, **old))
+        self.assertLess(d0[2], -5.0)
+        self.assertLess(d0[1], 3.5)
+
+    def test_lips_are_red(self):
+        """薄い表皮で血が多い所(唇)は、赤(色相 15〜40 度)で彩度が高い。"""
+        L, a, b = lab(biophys.albedo(0.3, 0.85, epidermis_mm=biophys.THIN_MM, carotene=0.2, blood_gain=1.6))
+        hue = float(np.degrees(np.arctan2(b, a)))
+        self.assertTrue(15.0 < hue < 40.0, hue)
+        self.assertGreater(a, 25.0)
+        self.assertTrue(40.0 < L < 65.0, L)
+
     def test_thin_skin_is_redder(self):
         thick = lab(biophys.albedo(0.4, 0.85))
         thin = lab(biophys.albedo(0.4, 0.85, epidermis_mm=biophys.THIN_MM))
@@ -94,13 +115,16 @@ class TestParams(unittest.TestCase):
         self.assertGreater(dark["Lip Melanin"], light["Lip Melanin"])
 
     def test_lips_and_edge_specular_rules(self):
-        woman, man = params.derive(age=30, tone=0.2, sex=0.0), params.derive(age=30, tone=0.2, sex=1.0)
-        self.assertLess(man["Lip Color"], woman["Lip Color"])            # 男性の唇は赤みが少ない
-        light, dark = params.derive(age=30, tone=0.1), params.derive(age=30, tone=0.85)
-        self.assertGreater(light["Lip Melanin"], 0.85)                   # 唇は肌のメラニンをほぼ保つ(桃色に抜けない)
-        self.assertLess(dark["Lip Thin"], light["Lip Thin"])
-        self.assertAlmostEqual(light["Edge Specular"], 1.0)
-        self.assertLess(dark["Edge Specular"], 0.5)                      # 濃い肌は斜めの面の広い照りを下げる
+        yf, ym = params.derive(age=25, tone=0.2, sex=0.0), params.derive(age=25, tone=0.2, sex=1.0)
+        of, dark = params.derive(age=75, tone=0.2, sex=0.0), params.derive(age=25, tone=0.85)
+        self.assertLess(ym["Lip Color"], yf["Lip Color"])                 # 男性の唇は赤みが少ない
+        self.assertGreater(ym["Lip Melanin"], yf["Lip Melanin"])          # 男性の唇は茶寄り
+        self.assertGreater(of["Lip Melanin"], yf["Lip Melanin"] + 0.15)   # 高齢の唇は肌の色に近づく
+        self.assertLess(yf["Lip Melanin"], 0.8)                           # 若い女性の唇は赤い
+        self.assertGreater(dark["Lip Melanin"], 1.0)                      # 濃い肌の唇は縁が肌より濃い
+        light = params.derive(age=30, tone=0.1)
+        self.assertGreater(light["Edge Specular"], 0.6)
+        self.assertLess(dark["Edge Specular"], 0.3)                       # 濃い肌は斜めの面の照りを大きく減らす
 
     def test_middle_age_shows_wrinkles(self):
         """40 代で、しわ・小じわ・しみが目に見えて出る(前の規則では 45 歳が 30 代に見えた)。60 歳は前と同じ。"""

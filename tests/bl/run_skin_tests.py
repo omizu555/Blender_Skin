@@ -202,9 +202,17 @@ class TestApply(unittest.TestCase):
         self.assertEqual(got["skc_lips"], 418)                  # MPFB の lips グループの頂点の数
         self.assertEqual(got["skc_cheek"] % 2, 0)               # 左右対称
         me = body.data
-        gi = body.vertex_groups["skc_lips"].index               # 唇は縁からの輪で段がつく(縁 0.5、内へ 0.75、0.9、1)
-        steps = sorted({round(g.weight, 2) for v in me.vertices for g in v.groups if g.group == gi})
-        self.assertEqual(steps, [0.5, 0.75, 0.9, 1.0])
+        gi = body.vertex_groups["skc_lips"].index               # 唇の重み: 縁(肌との境)で 0.5、奥で 1
+        lw = np.zeros(len(me.vertices), np.float32)
+        for v in me.vertices:
+            for g in v.groups:
+                if g.group == gi:
+                    lw[v.index] = g.weight
+        on = lw > 0.05
+        self.assertAlmostEqual(float(lw[on].min()), 0.5, delta=0.02)
+        self.assertGreater(float(lw[on].max()), 0.98)
+        self.assertGreater(int(((lw > 0.55) & (lw < 0.95)).sum()), 80)     # 奥行きの段がある
+        self.assertGreater(int((np.abs(lw - 0.5) < 0.02).sum()), 30)       # 肌との境の輪
         n = len(me.vertices)
         vals = {}
         for name in zones.WRINKLE_ATTRS:                        # しわの向きの属性
@@ -217,6 +225,22 @@ class TestApply(unittest.TestCase):
         self.assertGreater(int((w > 0.3).sum()), 300)           # 顔と首にしわの場所がある
         self.assertLess(int((w > 0.01).sum()), 4000)            # 体には無い
         self.assertTrue(0.0 <= float(vals["skc_wr_on"].min()) and float(vals["skc_wr_on"].max()) <= 0.9)
+
+    def test_lip_depth_on_a_grid(self):
+        """唇の奥行き: 縁(肌との境)の頂点は 0.5、中へ入るほど 1 に近づく。唇の外は 0 のまま。"""
+        nx, nz, step = 11, 7, 0.002
+        co = np.array([[(ix - 5) * step, 0.0, iz * step] for iz in range(nz) for ix in range(nx)], np.float32)
+        lips = np.array([1.0 if 1 <= ix <= 9 and 1 <= iz <= 5 else 0.0 for iz in range(nz) for ix in range(nx)],
+                        np.float32)
+        edges = [(iz * nx + ix, iz * nx + ix + 1) for iz in range(nz) for ix in range(nx - 1)]
+        edges += [(iz * nx + ix, (iz + 1) * nx + ix) for iz in range(nz - 1) for ix in range(nx)]
+        w = zones.lip_depth(co, lips, np.array(edges)).reshape(nz, nx)
+        self.assertTrue(np.all(w[0] == 0.0) and np.all(w[:, 0] == 0.0))            # 唇の外
+        self.assertAlmostEqual(float(w[1, 5]), 0.5, places=5)                      # 縁
+        self.assertGreater(float(w[2, 5]), float(w[1, 5]) + 0.05)
+        self.assertGreater(float(w[3, 5]), float(w[2, 5]) + 0.05)                  # 中ほど奥
+        self.assertAlmostEqual(float(w[3, 4]), float(w[3, 6]), places=5)           # 左右対称
+        np.testing.assert_array_equal(zones.lip_depth(co, np.zeros_like(lips), np.array(edges)), np.zeros_like(lips))
 
     def test_lut_survives_save_and_load(self):
         api.apply(self.ob, age=30, tone=0.3)

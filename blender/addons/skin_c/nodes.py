@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 17
+VERSION = 18
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -357,15 +357,19 @@ def build_group(name=GROUP):
     G.section("場所")
     cheek, nose, forehead, chin = zin("Zone Cheek"), zin("Zone Nose"), zin("Zone Forehead"), zin("Zone Chin")
     eye, under, lipw, ear, nail = zin("Zone Eye"), zin("Zone Under Eye"), zin("Zone Lips"), zin("Zone Ear"), zin("Zone Nail")
-    # 唇: 重みは縁で 0.5、内へ 0.75、0.9、1(zones.py が縁からの輪で段をつける)。重みをそのまま色に使うと、唇の色が
-    # 縁の外へ 2〜3 mm にじんで口紅に見えた(確かめ役 i06)。0.5 のまわりの狭い幅(0.40〜0.62)で
-    # 切り替え、縦の筋の雑音と 3 mm の雑音で縁を崩す(線でくっきり切ると、これも口紅に見える)。
-    # lip_in は唇の腹(縁から 2 輪より内)で 1。重みは口の中の側の縁でも 0.5 に下がるので、腹でいちばん大きい
+    # 唇: 重み 0.5 が縁(肌との境)、1 が奥(口の合わせ目の側)。zones.lip_depth が作る。重みをそのまま色に使うと、
+    # 唇の色が縁の外へ 2〜3 mm にじんで口紅に見えた(確かめ役 i06)。縁は、縦に長い帯と細かい雑音でずらす(まっすぐな
+    # 縁は口紅の輪郭に見える)。境のぼけの幅は、若い唇で狭く(0.025)、縦じわの多い高齢の唇で広い(0.08)。
+    # 色は縁で半分、奥へ入るほど濃くする(lip_amt)。縁まで同じ濃さの唇は、輪郭がくっきりして口紅に見えた
+    # (確かめ役 r2_2、fork1_r1_vs_r2)
     ln = G.centered(G.noise(G.vmath("MULTIPLY", P, (1.0, 1.0, 0.12)), 1 / 0.7, 2.0, 0.5))   # 上下に長い雑音(唇の縦の筋)
-    lip_edge = G.centered(G.noise(G.offset(P, (45.0, 9.0, 66.0)), 1 / 3.0, 2.0, 0.5))
-    lips = G.smooth(G.add(lipw, G.mul(ln, 0.07), G.mul(lip_edge, 0.05)), 0.40, 0.62)
-    lip_in = G.smooth(lipw, 0.72, 1.0)
-    lip_core = G.smooth(lipw, 0.5, 0.8)                       # 縁より内(濡れた照りと縦の筋はここだけ)
+    lstreak = G.centered(G.noise(G.vmath("MULTIPLY", G.offset(P, (71.0, 3.0, 0.0)), (1.0, 1.0, 0.15)), 1 / 1.6, 2.0, 0.55))
+    lgrain = G.centered(G.noise(G.offset(P, (15.0, 3.0, 44.0)), 1 / 0.7, 2.0, 0.5))
+    ljit = G.mul(G.add(G.mul(lstreak, 0.5), G.mul(lgrain, 0.5)), G.madd(G.inp("Lip Lines"), 0.07, 0.06))
+    lblur = G.mx(G.madd(G.inp("Lip Lines"), 0.05, -0.02), 0.012)
+    lips = G.smooth(G.add(lipw, ljit), G.sub(0.39, lblur), G.add(0.39, lblur))
+    lip_d = G.clamp01(G.madd(lipw, 2.0, -1.0))                    # 縁からの奥行き 0〜1
+    lip_amt = G.mul(lips, G.madd(G.smooth(lip_d, 0.0, 0.45), 0.5, 0.5))      # 唇の色の出かた(縁 0.5 → 奥 1)
     not_lips = G.inv(lips)
 
     # ---- しわ(向きのある溝)----
@@ -432,6 +436,7 @@ def build_group(name=GROUP):
 
     # ---- 色素(メラニン u と血 v)----
     G.section("色素")
+    darkf = G.smooth(G.inp("Melanin"), 0.62, 0.85)               # 濃い肌の度合い
     c_tone = G.centered(G.noise(P, 1 / 30.0, 2.0, 0.5))
     c_mid = G.centered(G.noise(G.offset(P, (53.0, 17.0, 91.0)), 1 / 5.0, 3.0, 0.6))
     c_fine = G.centered(G.noise(G.offset(P, (27.0, 63.0, 11.0)), 1 / 1.3, 2.0, 0.5))
@@ -457,7 +462,9 @@ def build_group(name=GROUP):
     vs = G.voronoi(G.offset(G.offset(P, warp2), (71.0, 13.0, 29.0)), 1 / 9.0)
     s1, s2, s3 = G.sep(vs.outputs["Color"])
     zone_s = G.clamp01(G.sub(G.add(0.45, G.mul(cheek, 0.6), G.mul(forehead, 0.4)), G.add(lips, nail)))
-    sdens = G.mul(G.inp("Age Spots"), zone_s, 0.75)
+    # 濃い肌の年齢のしみは、小さく濃い点が主(数を増やす)。大きいしみは出さない(濃い肌の頬の大きいしみが「濃い灰色の
+    # 四角いスタンプ」「灰緑色の汚れ」に見えた。確かめ役 r2_2、fork1_r1_vs_r2)
+    sdens = G.mul(G.inp("Age Spots"), zone_s, G.madd(darkf, 0.6, 0.75))
     spresent = G.smooth(s1, sdens, G.sub(sdens, 0.1))
     srad = G.madd(s2, 0.17, 0.07)
     sedge = G.madd(G.noise(G.offset(P, (19.0, 3.0, 57.0)), 1 / 0.9, 3.0, 0.65), 0.2, -0.1)
@@ -469,7 +476,7 @@ def build_group(name=GROUP):
     lrad = G.madd(l2, 0.16, 0.10)
     ledge = G.madd(G.noise(G.offset(P, (43.0, 9.0, 77.0)), 1 / 1.7, 3.0, 0.65), 0.22, -0.11)
     lspot = G.mul(G.smooth(G.add(vl.outputs["Distance"], ledge), lrad, G.mul(lrad, 0.45)),
-                  G.smooth(l1, ldens, G.sub(ldens, 0.1)))
+                  G.smooth(l1, ldens, G.sub(ldens, 0.1)), G.inv(darkf))
     mel = G.add(mel, G.mul(lspot, G.madd(l3, 0.09, 0.04)))
 
     # ほくろ: 38 mm の升目、小さく濃い
@@ -484,9 +491,13 @@ def build_group(name=GROUP):
     # しみが灰色の楕円に見えた(確かめ役 i06、i07)。表皮のメラニンの斑は黄茶に寄る
     brown = G.clamp01(G.add(G.mul(freckle, 0.5), G.mul(spot, 0.8), G.mul(lspot, 0.8), mole))
 
-    # 場所ごとのメラニン: 目のまわりは濃く、爪は減らす。唇は肌のメラニンをほぼ保ち(Lip Melanin)、腹で少し減る
+    # 場所ごとのメラニン: 目のまわりは濃く、爪は減らす。
+    # 唇のメラニンは、縁では肌のまま、奥で Lip Melanin の割合になる(縁でメラニンだけ先に減ると、明るい桃色の輪が出る)。
+    # 濃い肌の唇は、奥(粘膜の側)でメラニンが少し減る
     mel = G.add(mel, G.mul(G.inp("Eye Area Dark"), eye, 0.25))
-    mel = G.mix(lips, mel, G.mul(mel, G.sub(G.inp("Lip Melanin"), G.mul(lip_in, G.madd(G.inp("Lip Thin"), 0.06, 0.12)))))
+    lm = G.inp("Lip Melanin")
+    lip_dark = darkf                                              # 濃い肌の唇(縁が肌より濃い茶、奥だけ赤い)
+    mel = G.mix(G.mul(lips, G.smooth(lip_d, 0.0, 0.45)), mel, G.mul(mel, G.sub(lm, G.mul(lip_dark, lip_d, 0.12))))
     mel = G.mix(nail, mel, G.mul(mel, 0.4))
 
     # 血: まだら、場所の赤み、赤い点
@@ -497,7 +508,7 @@ def build_group(name=GROUP):
     # (確かめ役 i06)。9 mm の雑音で濃い所と薄い所に崩す。強く崩すと(7 mm、幅 1.2)、高齢の頬が赤い地に黄色い島の
     # 浮く発疹に見えた
     fbreak = G.mx(G.madd(G.centered(G.noise(G.offset(P, (67.0, 25.0, 49.0)), 1 / 9.0, 2.0, 0.5)), 0.9, 1.0), 0.0)
-    flush_z = G.mul(G.add(G.mul(cheek, 0.30), G.mul(nose, 0.32), G.mul(ear, 0.30), G.mul(chin, 0.15)), fbreak)
+    flush_z = G.mul(G.add(G.mul(cheek, 0.35), G.mul(nose, 0.37), G.mul(ear, 0.34), G.mul(chin, 0.17)), fbreak)
     # まだらは頬・鼻・顎で強く、額で弱い
     mot_z = G.add(0.8, G.mul(cheek, 0.5), G.mul(nose, 0.4), G.mul(chin, 0.3), G.mul(forehead, -0.2))
     vr = G.voronoi(G.offset(P, (37.0, 91.0, 7.0)), 1 / 8.0)
@@ -506,25 +517,22 @@ def build_group(name=GROUP):
     rrad = G.madd(r2, 0.11, 0.06)
     redspot = G.mul(G.smooth(vr.outputs["Distance"], rrad, G.mul(rrad, 0.2)), G.smooth(r1, rdens, G.sub(rdens, 0.05)),
                     not_lips)
+    # 赤みの色は色の表から出る(血を浅い層に置く作り。biophys)。前の表は血を増やすと藤色に寄ったので、足した血の分だけ
+    # 赤へ寄せる色を掛けていた。その分、血の足し方を 1.15 倍にした(同じ血で a* の上がりが 3/4 になる)
     blood = G.add(G.inp("Blood"),
-                  G.mul(G.inp("Mottle"), mot_z, G.add(G.mul(blot, 0.16), G.mul(mid, 0.14), G.mul(fine, 0.14))),
+                  G.mul(G.inp("Mottle"), mot_z, G.add(G.mul(blot, 0.18), G.mul(mid, 0.16), G.mul(fine, 0.16))),
                   G.mul(G.inp("Flush"), flush_z), G.mul(redspot, 0.25), G.mul(under, G.inp("Under Eye"), 0.15),
-                  G.mul(eye, 0.08))
-    # 血が増えた分(−0.03 で 0、+0.22 で 1 のなめらかな段)。色の節で、この分だけ赤へ寄せる。しわの溝の血は入れない
-    # (溝が赤い線になる)
-    redden = G.mul(G.smooth(G.sub(blood, G.inp("Blood")), -0.03, 0.22), not_lips)
-    blood = G.add(blood, G.mul(wshade, 0.3))
-    # 唇: 血は多く(0.70〜0.92)、色むら(2 mm)と縦の筋、腹で少し濃い。薄い表皮の表と混ぜる割合は唇の赤み
-    # (Lip Color)と唇の薄さ(Lip Thin。濃い肌は小さい)で決める
+                  G.mul(eye, 0.08), G.mul(wshade, 0.3))
+    # 唇: 血は 0.55〜1.0。奥ほど多く、縦の帯と 3 mm ほどの斑でむらを付ける。表皮の薄さ(薄い表との混ぜ)も奥ほど
+    # 大きい。メラニンの多い唇(濃い肌)は、縁が肌より濃い茶で、奥だけ粘膜の赤が透ける
     lipc = G.inp("Lip Color")
-    lip_mot = G.centered(G.noise(G.offset(P, (15.0, 83.0, 37.0)), 1 / 2.2, 2.0, 0.5))
-    lip_v = G.add(G.madd(lipc, 0.22, 0.70), G.mul(lip_in, 0.06), G.mul(lip_mot, 0.08), G.mul(ln, 0.05))
-    blood = G.mix(lips, blood, lip_v)
+    lpatch = G.centered(G.noise(G.offset(P, (27.0, 61.0, 8.0)), 1 / 3.0, 2.0, 0.5))
+    lip_blood = G.add(0.55, G.mul(lipc, G.madd(lip_d, 0.25, 0.75), 0.45), G.mul(lstreak, 0.06), G.mul(lpatch, 0.05))
+    blood = G.mix(lip_amt, blood, lip_blood)
     blood = G.mix(G.mul(nail, 0.7), blood, 0.55)
-    # 唇の腹は血の色が少し強く出る(濃い肌でも、縁より赤い)
-    lip_thin = G.add(G.mul(G.inp("Lip Thin"), G.clamp01(G.add(G.madd(lipc, 1.15, -0.17), G.mul(lip_in, 0.15)))),
-                     G.mul(lip_in, G.madd(G.inp("Lip Thin"), 0.10, 0.08)))
-    thin = G.clamp01(G.add(G.mul(lips, lip_thin), G.mul(ear, 0.25), G.mul(nail, 0.6)))
+    lk = G.clamp01(G.sub(1.15, lm))
+    lip_thin = G.mul(lip_amt, lipc, G.add(G.mul(lk, 0.6), G.mul(G.add(G.mul(lk, 0.5), G.mul(lip_dark, 0.35)), lip_d, lip_d)))
+    thin = G.clamp01(G.add(lip_thin, G.mul(ear, 0.25), G.mul(nail, 0.6)))
 
     # 色の表を引く
     G.section("色")
@@ -534,36 +542,29 @@ def build_group(name=GROUP):
     G.put(ta.inputs["Vector"], uv)
     G.put(tb.inputs["Vector"], uv)
     col = G.mixc(thin, ta.outputs["Color"], tb.outputs["Color"])
-    # 赤みを赤へ寄せる: 肌の測定では、赤い所は a* が上がり(+3〜5)、b* と L* はあまり下がらない。色の表は血を増やすと
-    # 暗く、黄みが大きく落ちて(血 +0.2 で a* +2.4、b* −6.3、L* −4.4)藤色がかった桃色になる。血の増し方を小さくし、
-    # 増えた分だけ赤を足して緑と青を引く(血 +0.1 で a* +4、b* −1、L* −3)
-    col = G.mixc(redden, col, (1.08, 0.93, 0.86, 1.0), blend="MULTIPLY")
+    # 赤みと唇の赤は色の表から出る(血を浅い層に置く前の表は藤色に寄り、赤へ寄せる色を掛けて直していた)
     # しみ・そばかす・ほくろを黄茶へ寄せる
     col = G.mixc(G.mul(brown, 0.8), col, (1.0, 0.85, 0.64, 1.0), blend="MULTIPLY")
-    # 唇: 血だけを増やすと藤色(口紅の桃色)に寄る。赤茶へ寄せ、肌より暗くする。年齢と性別で赤みが落ちる分(Lip Color が
-    # 小さい分)は彩度も落とす。前の版は唇のメラニンを 3 割に減らしていて、60 歳の男性の唇が頬より明るい桃色だった
-    col = G.mixc(G.mul(lips, G.add(G.madd(lipc, 0.10, 0.30), G.mul(lip_mot, 0.10))), col, (1.0, 0.78, 0.56, 1.0),
-                 blend="MULTIPLY")
-    col = G.mixc(lips, col, (0.93, 0.93, 0.93, 1.0), blend="MULTIPLY")
-    lgrey = G.node("ShaderNodeRGBToBW")
-    G.put(lgrey.inputs["Color"], col)
-    col = G.mixc(G.mul(lips, G.inv(lipc), G.inp("Lip Thin"), 0.2), col, lgrey.outputs["Val"])
-    # 目の下の青み(薄い皮膚の下の静脈)
-    col = G.mixc(G.mul(under, G.inp("Under Eye"), 0.7), col, (0.80, 0.86, 1.0, 1.0), blend="MULTIPLY")
+    # 目の下の青み(薄い皮膚の下の静脈)。7 mm の雑音で濃さを崩す(左右同じ形の灰色の半月に見えた。確かめ役 fork1_r1_vs_r2)
+    ubreak = G.madd(G.noise(G.offset(P, (49.0, 37.0, 21.0)), 1 / 7.0, 2.0, 0.5), 0.9, 0.3)
+    col = G.mixc(G.mul(under, G.inp("Under Eye"), ubreak, 0.75), col, (0.84, 0.86, 1.0, 1.0), blend="MULTIPLY")
     # 血管: 9 mm の升目の縁を青く(薄い肌で見える)
     ve = G.voronoi(G.offset(G.offset(P, warp2), (5.0, 23.0, 67.0)), 1 / 9.0, feature="DISTANCE_TO_EDGE")
     vmask = G.mul(G.smooth(ve.outputs["Distance"], 0.07, 0.0),
                   G.smooth(G.noise(G.offset(P, (61.0, 2.0, 44.0)), 1 / 22.0, 1.0, 0.5), 0.45, 0.7), not_lips)
     col = G.mixc(G.mul(vmask, G.inp("Veins"), 0.55), col, (0.78, 0.90, 0.98, 1.0), blend="MULTIPLY")
-    # 黄み
-    w = G.inp("Warmth")
+    # 唇は、まわりの肌より少し暗い(血の多い粘膜の色)。濃い肌の唇は、紫がかった茶
+    col = G.mixc(lip_amt, col, G.mixc(lip_dark, (0.78, 0.705, 0.725, 1.0), (0.80, 0.72, 0.75, 1.0)), blend="MULTIPLY")
+    # 黄みと彩度(唇には掛けない。濃い肌の黄みと彩度の増しが唇に掛かると、肌より明るい橙の唇になった。確かめ役 r2_2)。
+    # 唇の彩度は、明るい肌で少し落とす(0.90。高いと口紅の珊瑚色に見えた)。濃い肌は 1.02
+    w = G.mul(G.inp("Warmth"), not_lips)
     tint = G.node("ShaderNodeCombineColor")
     G.put(tint.inputs[0], G.madd(w, 0.03, 1.0))
     G.put(tint.inputs[1], 1.0)
     G.put(tint.inputs[2], G.madd(w, -0.10, 1.0))
     col = G.mixc(1.0, col, tint.outputs[0], blend="MULTIPLY")
     hsv = G.node("ShaderNodeHueSaturation")
-    G.put(hsv.inputs["Saturation"], G.inp("Saturation"))
+    G.put(hsv.inputs["Saturation"], G.mix(lips, G.inp("Saturation"), G.madd(lip_dark, 0.12, 0.90)))
     G.put(hsv.inputs["Color"], col)
     albedo = G.mixc(G.inp("Albedo Mix"), hsv.outputs["Color"], G.inp("Albedo Override"))
 
@@ -604,7 +605,8 @@ def build_group(name=GROUP):
     # 唇の縦の筋: 上下に長い雑音(ln。場所の節で作った)の谷
     lip_lines = G.smooth(G.math("ABSOLUTE", ln), 0.3, 0.0)
     # 筋は唇の縁では浅く(縁の筋が後ろからの光で白く光り、濃い肌の口角に白い線が出た。確かめ役 i06)
-    h_lip = G.mul(lip_lines, lips, lip_core, G.inp("Lip Lines"), -0.06)
+    lip_core = G.smooth(lip_d, 0.0, 0.4)                          # 縁より内(濡れた照りと縦の筋はここで強い)
+    h_lip = G.mul(lip_lines, lips, G.madd(lip_core, 0.75, 0.25), G.inp("Lip Lines"), -0.06)
 
     h_macro = G.mul(G.add(h_wr, G.mul(mole, m3, 0.12)), G.inp("Bump Strength"))
     height = G.add(h_macro, G.mul(G.add(h_pore, h_micro, h_fine, h_lip), G.inp("Bump Strength")))
@@ -634,7 +636,8 @@ def build_group(name=GROUP):
     rv2 = G.centered(G.noise(G.offset(P, (47.0, 21.0, 63.0)), 1 / 1.2, 2.0, 0.5))
     rough = G.add(G.inp("Roughness"), G.mul(G.inp("Rough Variation"), G.add(G.mul(rv, 0.10), G.mul(rv2, 0.06))),
                   G.mul(cav, 0.12))
-    rough = G.mix(G.mul(lips, 0.8), rough, 0.37)
+    # 唇: 若い唇(Lip Color が大きい)はしっとり、年を取ると乾いて粗い(0.38〜0.44)
+    rough = G.mix(G.mul(lips, 0.8), rough, G.madd(lipc, -0.16, 0.50))
     rough = G.mix(nail, rough, 0.2)
     # 皮脂は額・鼻・顎(T ゾーン)で多く、頬骨に少し、ほかは少ない。全面が同じだと「全面つや消し」か「全面てかり」に見えた
     tzone = G.add(G.mul(nose, 0.9), G.mul(forehead, 0.65), G.mul(chin, 0.45))
@@ -649,19 +652,12 @@ def build_group(name=GROUP):
     n_spec = G.vmath("NORMALIZE", G.mixv(G.mx(G.madd(soft, -0.8, 0.85), 0.4), n_macro, n_detail))
     ov = G.smooth(G.noise(G.offset(P, (3.0, 5.0, 8.0)), 1 / 2.5, 3.0, 0.6), 0.3, 0.7)
     coat = G.mul(G.inp("Oil"), oilz, G.madd(cav, -0.7, 1.0), G.mix(G.inp("Rough Variation"), 1.0, G.madd(ov, 1.4, 0.3)))
-    coat = G.mx(coat, G.mul(lip_core, G.madd(lipc, 0.34, -0.04)))    # 濡れた照りは唇の赤み(若さ)とともに。0.08〜0.23
+    # 唇の濡れた照りは、唇の赤み(若さ)とともに強く(0.08〜0.21)、奥(合わせ目の側)ほど強い
+    coat = G.mx(coat, G.mul(lips, G.madd(lip_core, 0.6, 0.4), G.madd(lipc, 0.34, -0.04)))
     coat = G.clamp01(G.mx(coat, G.mul(nail, 0.8)))
-    # 斜めから見た面の広い照りを下げる(Edge Specular)。濃い肌は肌の色が暗いので、後ろからの光の広い照りが顔の横・顎・
-    # 首を白い膜で覆い、「灰色に粉をふいた」ように見えた(確かめ役 i06、i07)。広い照り(Specular)を 0 にすると消え、
-    # 皮脂の膜(Oil)を 0 にしても消えなかったので、広い照りだけを下げる
-    lw = G.node("ShaderNodeLayerWeight")
-    G.put(lw.inputs["Blend"], 0.5)
-    G.put(lw.inputs["Normal"], n_macro)
-    graze = G.smooth(lw.outputs["Facing"], 0.15, 0.6)
     # 唇は色が濃く縦の筋が立つので、広い照りが筋ごとに白く散って、霜が降りたように色を薄める。広い照りを下げ、濡れた
     # 照りは皮脂の膜で出す(4 割まで下げて膜も弱めると「つや消しの粘土」と言われた。確かめ役 r2_1)
-    spec = G.mul(G.inp("Specular"), G.madd(cav, -0.45, 1.0), G.mix(graze, 1.0, G.inp("Edge Specular")),
-                 G.madd(lips, -0.35, 1.0), G.madd(soft, 1.4, 1.0))
+    spec = G.mul(G.inp("Specular"), G.madd(cav, -0.45, 1.0), G.madd(lips, -0.35, 1.0), G.madd(soft, 1.4, 1.0))
 
     # ---- 材質 ----
     G.section("材質")
@@ -701,9 +697,19 @@ def build_group(name=GROUP):
     G.put(b.inputs["Normal"], n_spec)
     G.put(b.inputs["Coat Normal"], n_coat)
 
+    # 面を斜めから見る所(輪郭の近く)の照りを減らす(Edge Specular は残す割合)。実際の肌は、毛穴・きめ・産毛が斜めからの
+    # 光をさえぎるが、法線だけの凹凸はさえぎらないので、後ろからの光の照りが広い灰色の膜になる(濃い肌の顔の横・顎・首が
+    # 「灰色に粉をふいたよう」。確かめ役 i06〜r2_2)。照りの強さ(Specular IOR Level)を下げるだけでは、斜めの面の反射は
+    # 残った(斜めでは屈折率によらず反射が 1 に近づく)。相手のいない Mix Shader で、照りの量そのものを減らす
+    lw = G.node("ShaderNodeLayerWeight")
+    G.put(lw.inputs["Blend"], 0.5)
+    G.put(lw.inputs["Normal"], n_macro)
+    fade = G.node("ShaderNodeMixShader")
+    G.put(fade.inputs[0], G.mul(G.inv(G.inp("Edge Specular")), G.smooth(lw.outputs["Facing"], 0.1, 0.65)))
+    g.links.new(b.outputs[0], fade.inputs[1])
     add = G.node("ShaderNodeAddShader")
     g.links.new(a.outputs[0], add.inputs[0])
-    g.links.new(b.outputs[0], add.inputs[1])
+    g.links.new(fade.outputs[0], add.inputs[1])
     dark = G.node("ShaderNodeBsdfDiffuse")
     G.put(dark.inputs["Color"], (0.03, 0.012, 0.01, 1.0))
     mixs = G.node("ShaderNodeMixShader")
