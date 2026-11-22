@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "blender" / "addons"))
 
 import skin_c  # noqa: E402
-from skin_c import api, fuzz, nodes, params, zones  # noqa: E402
+from skin_c import api, fuzz, nodes, pack, params, zones  # noqa: E402
 
 
 def reset():
@@ -33,7 +33,7 @@ def make_sphere(name="Ball", radius=0.1):
     return ob
 
 
-def render_mean(ob, size=48):
+def render_mean(ob, size=48, engine="CYCLES"):
     """ob を正面から描いた絵の、中央の画素の平均の色(線形)。"""
     sc = bpy.context.scene
     cam = bpy.data.objects.new("Cam", bpy.data.cameras.new("Cam"))
@@ -46,7 +46,9 @@ def render_mean(ob, size=48):
     light.data.energy = 3.0
     light.rotation_euler = (np.pi / 2.6, 0.0, 0.3)
     sc.collection.objects.link(light)
-    sc.render.engine = "CYCLES"
+    sc.render.engine = engine
+    if engine != "CYCLES":
+        sc.eevee.taa_render_samples = 8
     sc.cycles.device = "CPU"
     sc.cycles.samples = 16
     sc.cycles.use_denoising = False
@@ -149,8 +151,74 @@ class TestApply(unittest.TestCase):
         m2 = api.apply(self.ob, age=50, tone=0.5)
         self.assertEqual(m1, m2)
         self.assertEqual(self.ob.data.materials[0], m1)
+        self.assertEqual(len([m for m in self.ob.modifiers if m.type == "NODES"]), 1)     # 2 回付けても 1 個
         api.remove(self.ob)
         self.assertEqual(self.ob.data.materials[0], old)
+        self.assertIsNone(pack.find(self.ob))
+        self.assertEqual(len(self.ob.modifiers), 0)
+
+    def test_pack_carries_painted_weights(self):
+        """塗った頂点グループとしわの属性は、モディファイアが 3 つずつ詰めた属性 skc_pk0 ... になって材質へ届く。
+        塗り直すと、何もしなくても詰めた属性が変わる。細分化があれば、その前に入る。"""
+        me = self.ob.data
+        sub_mod = self.ob.modifiers.new("Subdivision", "SUBSURF")
+        api.apply(self.ob, age=30, tone=0.3)
+        self.assertEqual([m.type for m in self.ob.modifiers], ["NODES", "SUBSURF"])
+        sub_mod.show_viewport = False                           # 頂点の数をそのままにして値を見る
+        packs = params.packs()
+        self.assertEqual([p[0] for p in packs], [f"skc_pk{i}" for i in range(len(packs))])
+        self.assertEqual(sum(len(p[1]) for p in packs), len(params.ZONES) + len(params.ATTR_INPUTS))
+        cheek = self.ob.vertex_groups.new(name="skc_cheek")
+        cheek.add([0, 1, 2], 0.7, "REPLACE")
+        self.ob.vertex_groups.new(name="skc_forehead").add([2, 3], 0.25, "REPLACE")
+        a = me.attributes.new("skc_wr_w", "FLOAT", "POINT")
+        a.data.foreach_set("value", np.linspace(0.0, 2.0, len(me.vertices)).astype(np.float32))
+
+        def packed(name):
+            ev = self.ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            at = ev.data.attributes.get(name)
+            self.assertIsNotNone(at, name)
+            self.assertEqual((at.domain, at.data_type), ("POINT", "FLOAT_VECTOR"))
+            v = np.zeros(len(ev.data.vertices) * 3, np.float32)
+            at.data.foreach_get("vector", v)
+            return v.reshape(-1, 3)
+
+        where = {src: (name, j) for name, sources, _ in packs for j, src in enumerate(sources)}
+        name, j = where["skc_cheek"]
+        np.testing.assert_allclose(packed(name)[:4, j], [0.7, 0.7, 0.7, 0.0], atol=1e-6)
+        name, j = where["skc_forehead"]
+        np.testing.assert_allclose(packed(name)[:5, j], [0.0, 0.0, 0.25, 0.25, 0.0], atol=1e-6)
+        name, j = where["skc_wr_w"]
+        np.testing.assert_allclose(packed(name)[:, j], np.linspace(0.0, 2.0, len(me.vertices)), atol=1e-5)
+        name, j = where["skc_nose"]                             # 無い名前は 0
+        self.assertEqual(float(np.abs(packed(name)[:, j]).max()), 0.0)
+        cheek.add([5], 0.4, "REPLACE")                          # 塗り直し
+        self.ob.data.update()
+        name, j = where["skc_cheek"]
+        self.assertAlmostEqual(float(packed(name)[5, j]), 0.4, places=6)
+
+    def test_material_reads_few_attributes(self):
+        """材質が読む頂点の属性は、EEVEE の上限(14 個)よりずっと少ない。前の版の材質は、付け直すとつなぎ直される。"""
+        mat = api.apply(self.ob, age=30, tone=0.3)
+        nt = mat.node_tree
+        gn = api.group_node(mat)
+        attrs = [n for n in nt.nodes if n.bl_idname == "ShaderNodeAttribute"]
+        self.assertLessEqual(len(attrs), 8)
+        self.assertFalse(api.wire(mat))                         # 同じつなぎ方なら何もしない
+        for n in list(nt.nodes):                                # 前の版のつなぎ方(場所ごとに節点 1 個)を作る
+            if n.name.startswith("skc_pk"):
+                nt.nodes.remove(n)
+        old = nt.nodes.new("ShaderNodeAttribute")
+        old.name = old.attribute_name = "skc_cheek"
+        nt.links.new(old.outputs["Factor"], gn.inputs["Zone Cheek"])
+        mine = nt.nodes.new("ShaderNodeValue")                  # 人がつないだ節点は、そのまま
+        nt.links.new(mine.outputs[0], gn.inputs["Zone Nose"])
+        del mat[api.WIRE]
+        api.apply(self.ob, age=30, tone=0.3)
+        self.assertIsNone(nt.nodes.get("skc_cheek"))
+        self.assertEqual(gn.inputs["Zone Cheek"].links[0].from_node.name, params.packs()[0][0] + "_xyz")
+        self.assertEqual(gn.inputs["Zone Nose"].links[0].from_node, mine)
+        self.assertEqual(len([n for n in nt.nodes if n.bl_idname == "ShaderNodeAttribute"]), len(attrs))
 
     def test_fuzz_grows_on_density_attribute(self):
         """うぶ毛: 生える場所の属性 skc_fuzz がある体にだけ、密度のある面の上に生える。体の形が変わっても面に
@@ -240,17 +308,20 @@ class TestApply(unittest.TestCase):
         self.assertAlmostEqual(gn.inputs["Probe"].default_value, 0.33, places=5)      # 新しい入力は既定の値
         self.assertAlmostEqual(gn.inputs["Pores"].default_value, 2.5, places=5)
         self.assertAlmostEqual(gn.inputs["Melanin"].default_value, params.derive(age=30, tone=0.3)["Melanin"], places=5)
-        for z in params.ZONES:                                  # 場所の重みは同じ名前の属性につながったまま
-            links = gn.inputs[z].links
-            self.assertEqual(len(links), 1, z)
-            self.assertEqual(links[0].from_node.attribute_name, params.ZONE_ATTR[z])
+        for name, _sources, inputs in params.packs():           # 場所の重みは、詰めた属性の同じ成分につながったまま
+            for j, inp in enumerate(inputs):
+                links = gn.inputs[inp].links
+                self.assertEqual(len(links), 1, inp)
+                self.assertEqual(links[0].from_node.name, name + "_xyz")
+                self.assertEqual(list(links[0].from_node.outputs).index(links[0].from_socket), j)
+                self.assertEqual(links[0].from_node.inputs[0].links[0].from_node.attribute_name, name)
         self.assertEqual(gn.inputs["Position"].links[0].from_node.attribute_name, params.REST_ATTR)
         self.assertTrue(gn.outputs["BSDF"].is_linked)
 
     def test_zone_nodes_read_vertex_groups(self):
         mat = api.apply(self.ob, age=30, tone=0.3)
         names = {n.attribute_name for n in mat.node_tree.nodes if n.bl_idname == "ShaderNodeAttribute"}
-        self.assertEqual(names, set(params.ZONE_ATTR.values()) | set(params.ATTR_INPUTS.values()) | {params.REST_ATTR})
+        self.assertEqual(names, {p[0] for p in params.packs()} | {params.REST_ATTR})
         self.assertEqual(zones.ensure(self.ob), {})             # 球には自動で作らない
         self.ob.vertex_groups.new(name="skc_cheek").add([0, 1, 2], 0.7, "REPLACE")
         self.assertEqual(zones.ensure(self.ob), {"skc_cheek": -1})
@@ -401,6 +472,29 @@ class TestRender(unittest.TestCase):
         self.assertGreater(light[0], light[1])                    # 赤 > 緑 > 青(肌の色)
         self.assertGreater(light[1], light[2])
         self.assertGreater(dark[0], dark[2])
+
+    def test_eevee_renders_skin(self):
+        """EEVEE(普段の表示と Material Preview)でも肌の色で描ける。材質が読む頂点の属性が 14 個を超えると、
+        EEVEE は材質を作れず、面が紫色(赤と青が強く、緑がない)になる。うぶ毛の材質には EEVEE 用の出口がある。"""
+        reset()
+        ob = make_sphere()
+        me = ob.data
+        a = me.attributes.new(fuzz.DENSITY_ATTR, "FLOAT", "POINT")
+        a.data.foreach_set("value", np.ones(len(me.vertices), np.float32))
+        api.apply(ob, age=30, tone=0.2)
+        hair = fuzz.find(ob)
+        self.assertIsNotNone(hair)
+        outs = {n.target for n in hair.data.materials[0].node_tree.nodes if n.bl_idname == "ShaderNodeOutputMaterial"}
+        self.assertEqual(outs, {"CYCLES", "EEVEE"})
+        c = render_mean(ob, engine="BLENDER_EEVEE")
+        self.assertTrue(np.all(c > 0.03), c)
+        self.assertGreater(c[0], c[1])                            # 赤 > 緑 > 青(肌の色。紫色なら緑 < 青)
+        self.assertGreater(c[1], c[2])
+        light = fuzz.fiber_color(0.22)
+        dark = fuzz.fiber_color(0.65)
+        self.assertGreater(light[0], light[1])
+        self.assertGreater(light[1], light[2])
+        self.assertGreater(light[1], 1.5 * dark[1])               # 色の薄い毛は明るい
 
 
 def main():

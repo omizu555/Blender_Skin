@@ -2,7 +2,7 @@
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty
 
-from . import api, fuzz, params, zones
+from . import api, fuzz, pack, params, zones
 
 _lock = [False]
 
@@ -126,7 +126,10 @@ class SKINC_OT_zones(bpy.types.Operator):
         return obj is not None and zones.is_hm08(obj)
 
     def execute(self, context):
-        n = len(zones.ensure(_target(context), force=True))
+        obj = _target(context)
+        n = len(zones.ensure(obj, force=True))
+        if api.skin_material(obj) is not None:
+            pack.ensure(obj)                                  # 属性を詰めるモディファイアが消されていたら、足し直す
         self.report({"INFO"}, f"場所の重み {n} 個")
         return {"FINISHED"}
 

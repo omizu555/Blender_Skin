@@ -96,6 +96,17 @@ ATTR_INPUTS = {"Wrinkle Phase": "skc_wr_u", "Wrinkle Weight": "skc_wr_w", "Wrink
                "Wrinkle Warp": "skc_wr_k"}
 REST_ATTR = "skc_rest"                                  # 変形の前の位置(物体の座標)の頂点の属性
 ZONE_ATTR = {z: "skc_" + z[5:].lower().replace(" ", "_") for z in ZONES}   # "Zone Under Eye" -> "skc_under_eye"
+PACK_PREFIX = "skc_pk"                                  # 材質が読む、3 つずつ詰めた属性の名前の頭(skc_pk0 ...)
+
+
+def packs():
+    """材質が読む属性の詰め方: [(詰めた属性の名前, [元の頂点グループ・属性の名前], [節点グループの入力の名前]), ...]。
+
+    場所の重み(頂点グループ)としわの属性を、3 つずつ 1 個のベクトルの属性に詰める(pack.py)。EEVEE は 1 つの材質が
+    読める頂点の属性が 14 個までで、1 つずつ読むと材質が作れなかった。場所や属性を足すと、この一覧が自動で伸びる。"""
+    src = [(ZONE_ATTR[z], z) for z in ZONES] + [(a, i) for i, a in ATTR_INPUTS.items()]
+    return [(f"{PACK_PREFIX}{k // 3}", [s for s, _ in src[k:k + 3]], [i for _, i in src[k:k + 3]])
+            for k in range(0, len(src), 3)]
 
 # ---- 上の段(人が触るつまみ) --------------------------------------------------
 MASTER = {

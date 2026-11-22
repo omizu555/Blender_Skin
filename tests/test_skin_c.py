@@ -168,6 +168,17 @@ class TestParams(unittest.TestCase):
         self.assertEqual(params.ZONE_ATTR["Zone Lip Upper"], "skc_lip_upper")
         self.assertEqual(len(params.ZONES), 10)
 
+    def test_packs_cover_all_attributes(self):
+        """材質が読む属性の詰め方: 場所の重みとしわの属性を、もれなく、3 つずつ。EEVEE の上限(14 個)に収まる。"""
+        packs = params.packs()
+        sources = [s for _n, src, _i in packs for s in src]
+        inputs = [i for _n, _s, inp in packs for i in inp]
+        self.assertEqual(sources, list(params.ZONE_ATTR.values()) + list(params.ATTR_INPUTS.values()))
+        self.assertEqual(inputs, params.ZONES + list(params.ATTR_INPUTS))
+        self.assertTrue(all(1 <= len(s) <= 3 for _n, s, _i in packs))
+        self.assertEqual(len({n for n, _s, _i in packs}), len(packs))
+        self.assertLessEqual(len(packs) + 1, 8)                           # + 元の形の位置
+
     def test_presets_use_known_keys(self):
         for name, (_label, vals) in params.PRESETS.items():
             for k in vals:

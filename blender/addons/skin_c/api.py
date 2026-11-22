@@ -11,12 +11,13 @@ import json
 
 import bpy
 
-from . import fuzz, nodes, params, zones
+from . import fuzz, nodes, pack, params, zones
 
 MAT_PREFIX = "SkinC "
 NODE = "SkinC"
 PROP = "skin_c"            # 材質の独自の欄(上の段の値と、個別に直した入力を JSON で持つ)
 PREV = "skin_c_prev"       # 物体の独自の欄(元の材質の名前)
+WIRE = "skin_c_wire"       # 材質の独自の欄(属性の節点のつなぎ方。params.packs() と違えば、つなぎ直す)
 
 
 def write_rest(obj):
@@ -81,31 +82,52 @@ def _build_material(name):
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     out.location = (360, 0)
     nt.links.new(gn.outputs["BSDF"], out.inputs["Surface"])
-    for i, zone in enumerate(params.ZONES):
-        a = nt.nodes.new("ShaderNodeAttribute")
-        a.attribute_type = "GEOMETRY"
-        a.attribute_name = params.ZONE_ATTR[zone]
-        a.name = a.label = params.ZONE_ATTR[zone]
-        a.location = (-320, -40 * i)
-        a.hide = True
-        nt.links.new(a.outputs["Factor"], gn.inputs[zone])
-    for i, (name, attr) in enumerate(params.ATTR_INPUTS.items()):
-        a = nt.nodes.new("ShaderNodeAttribute")
-        a.attribute_type = "GEOMETRY"
-        a.attribute_name = attr
-        a.name = a.label = attr
-        a.location = (-320, -40 * (len(params.ZONES) + i))
-        a.hide = True
-        nt.links.new(a.outputs["Factor"], gn.inputs[name])
-    rest = nt.nodes.new("ShaderNodeAttribute")
-    rest.attribute_type = "GEOMETRY"
-    rest.attribute_name = params.REST_ATTR
-    rest.name = rest.label = params.REST_ATTR
-    rest.location = (-320, 60)
-    rest.hide = True
-    nt.links.new(rest.outputs["Vector"], gn.inputs["Position"])
+    wire(mat)
     mat.displacement_method = "BUMP"
     return mat
+
+
+def _attr_node(nt, name, y):
+    a = nt.nodes.new("ShaderNodeAttribute")
+    a.attribute_type = "GEOMETRY"
+    a.attribute_name = name
+    a.name = a.label = name
+    a.location = (-560, y)
+    a.hide = True
+    return a
+
+
+def wire(mat, force=False):
+    """材質の中で、頂点の属性の節点を節点グループの入力につなぐ(つなぎ方が今と同じなら何もしない)。
+
+    場所の重みとしわの属性は、3 つずつ詰めたベクトルの属性 skc_pk0 ...(pack.py のモディファイアが作る)を
+    Attribute 節点で読み、Separate XYZ で分けてつなぐ。元の形の位置は skc_rest。読む属性は合わせて 6 個で、
+    EEVEE の上限(14 個)に収まる。前の版の材質(場所ごとに Attribute 節点が 1 個)は、ここでつなぎ直す。
+    人がほかの節点をつないだ入力は、そのままにする。"""
+    sig = json.dumps(params.packs())
+    nt = mat.node_tree
+    gn = group_node(mat)
+    if not force and mat.get(WIRE) == sig and nt.nodes.get(params.REST_ATTR) is not None:
+        return False
+    for n in list(nt.nodes):                                  # 自分で作った節点(名前が skc_ で始まる)を作り直す
+        if n.name.startswith("skc_") and n.bl_idname in ("ShaderNodeAttribute", "ShaderNodeSeparateXYZ"):
+            nt.nodes.remove(n)
+    for k, (name, _sources, inputs) in enumerate(params.packs()):
+        a = _attr_node(nt, name, -60 * k)
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        sep.name = sep.label = name + "_xyz"
+        sep.location = (-360, -60 * k)
+        sep.hide = True
+        nt.links.new(a.outputs["Vector"], sep.inputs[0])
+        for j, inp in enumerate(inputs):
+            s = gn.inputs.get(inp)
+            if s is not None and not s.is_linked:
+                nt.links.new(sep.outputs[j], s)
+    rest = _attr_node(nt, params.REST_ATTR, 60)
+    if not gn.inputs["Position"].is_linked:
+        nt.links.new(rest.outputs["Vector"], gn.inputs["Position"])
+    mat[WIRE] = sig
+    return True
 
 
 def set_inputs(obj_or_mat, values):
@@ -182,8 +204,10 @@ def apply(obj, preset=None, slots=None, make_zones=True, overrides=None, hair=Tr
     else:
         gn = group_node(mat)
         gn.node_tree = nodes.ensure_group()
+        wire(mat)
     if make_zones:
         zones.ensure(obj)
+    pack.ensure(obj)
     write_rest(obj)
     ov = {**get_state(mat).get("overrides", {}), **_hand_edits(mat)}
     ov.update(overrides or {})
@@ -213,8 +237,9 @@ def update(obj, overrides=None, reset=False, **master):
 
 
 def remove(obj):
-    """元の材質に戻す(元が無ければ欄を空にする)。うぶ毛も消す。"""
+    """元の材質に戻す(元が無ければ欄を空にする)。うぶ毛と、属性を詰めるモディファイアも消す。"""
     fuzz.remove(obj)
+    pack.remove(obj)
     mat = skin_material(obj)
     prev = json.loads(obj.get(PREV) or "{}")
     me = obj.data

@@ -23,6 +23,7 @@ UV_ATTR = "surface_uv_coordinate"
 REST = "rest_position"
 DEFORM_GROUP = "SkinCFuzzDeform"
 POINTS = 5                          # 毛 1 本の点の数
+EEVEE_OPACITY = 0.12                # EEVEE(普段の表示)での毛の濃さ(1 画素の線に対する、実際の毛の幅の割合)
 
 
 def spec(master, vals):
@@ -79,7 +80,21 @@ def _deform_group():
     return ng
 
 
+def fiber_color(melanin, redness=0.6, radial_roughness=0.75):
+    """毛のメラニンの量から、毛 1 本の見かけの色(線形の RGB)。Principled Hair BSDF の式(吸収 → 色)の逆を使い、
+    1 本の細い毛は束より明るく見えるので平方根をとる。EEVEE の画面の毛の色に使う。"""
+    q = -np.log(max(1.0 - float(melanin), 1e-4))
+    eu, ph = q * (1.0 - redness), q * redness
+    sigma = eu * np.array([0.419, 0.697, 1.37]) + ph * np.array([0.187, 0.4, 1.05])
+    b = radial_roughness
+    k = 5.969 - 0.215 * b + 2.532 * b ** 2 - 10.73 * b ** 3 + 5.574 * b ** 4 + 0.245 * b ** 5
+    return tuple(float(c) for c in np.sqrt(np.exp(-k * np.sqrt(sigma))))
+
+
 def _material(name, melanin):
+    """毛の材質。Cycles は Principled Hair BSDF。EEVEE(普段の表示と Material Preview)は別の出口にする。
+    うぶ毛は 1 画素よりずっと細いが、EEVEE は毛を 1 画素の幅の線で描くので、そのままでは太く黒い毛に見えた。
+    EEVEE の出口では透明を混ぜ、線の濃さを実際の毛の幅の割合まで薄める。"""
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     if mat.node_tree is None:
         mat.use_nodes = True
@@ -94,8 +109,23 @@ def _material(name, melanin):
     hb.inputs["Radial Roughness"].default_value = 0.75
     hb.inputs["Random Color"].default_value = 0.2
     out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.name = "Cycles"
+    out.target = "CYCLES"
     out.location = (300, 0)
     nt.links.new(hb.outputs[0], out.inputs["Surface"])
+    df = nt.nodes.new("ShaderNodeBsdfDiffuse")
+    df.inputs["Color"].default_value = (*fiber_color(melanin), 1.0)
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    mx = nt.nodes.new("ShaderNodeMixShader")
+    mx.inputs[0].default_value = EEVEE_OPACITY
+    nt.links.new(tr.outputs[0], mx.inputs[1])
+    nt.links.new(df.outputs[0], mx.inputs[2])
+    oe = nt.nodes.new("ShaderNodeOutputMaterial")
+    oe.name = "EEVEE"
+    oe.target = "EEVEE"
+    oe.is_active_output = False
+    df.location, tr.location, mx.location, oe.location = (-200, -320), (-200, -220), (60, -260), (300, -260)
+    nt.links.new(mx.outputs[0], oe.inputs["Surface"])
     return mat
 
 
