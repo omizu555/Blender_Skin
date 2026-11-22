@@ -49,6 +49,27 @@ class TestBiophys(unittest.TestCase):
         self.assertTrue(36 <= L <= 48, L)
         self.assertTrue(a > 6 and b > 9, (a, b))
 
+    def test_flush_is_red_not_mauve(self):
+        """血を増やすと赤くなり(a* が上がる)、黄みはあまり落ちない。血を真皮の全部に一様に入れる前の作りは、
+        b* が a* の 2 倍落ちて藤色に寄った(頬の赤みが薄紫、唇が桃色に見えた)。"""
+        u = params.melanin_u(0.15)
+        d = lab(biophys.albedo(u, 0.60)) - lab(biophys.albedo(u, 0.42))
+        self.assertLess(d[0], -2.0)
+        self.assertGreater(d[1], 4.0)
+        self.assertGreater(d[2], -4.0)
+        old = {"vessel_mm": None, "epi_blood": 0.0, "oxy": 0.75}
+        d0 = lab(biophys.albedo(u, 0.60, **old)) - lab(biophys.albedo(u, 0.42, **old))
+        self.assertLess(d0[2], -5.0)
+        self.assertLess(d0[1], 3.5)
+
+    def test_lips_are_red(self):
+        """薄い表皮で血が多い所(唇)は、赤(色相 15〜40 度)で彩度が高い。"""
+        L, a, b = lab(biophys.albedo(0.3, 0.85, epidermis_mm=biophys.THIN_MM, carotene=0.2, blood_gain=1.6))
+        hue = float(np.degrees(np.arctan2(b, a)))
+        self.assertTrue(15.0 < hue < 40.0, hue)
+        self.assertGreater(a, 25.0)
+        self.assertTrue(40.0 < L < 65.0, L)
+
     def test_thin_skin_is_redder(self):
         thick = lab(biophys.albedo(0.4, 0.85))
         thin = lab(biophys.albedo(0.4, 0.85, epidermis_mm=biophys.THIN_MM))
@@ -94,13 +115,16 @@ class TestParams(unittest.TestCase):
         self.assertGreater(dark["Lip Melanin"], light["Lip Melanin"])
 
     def test_lips_and_edge_specular_rules(self):
-        woman, man = params.derive(age=30, tone=0.2, sex=0.0), params.derive(age=30, tone=0.2, sex=1.0)
-        self.assertLess(man["Lip Color"], woman["Lip Color"])            # 男性の唇は赤みが少ない
-        light, dark = params.derive(age=30, tone=0.1), params.derive(age=30, tone=0.85)
-        self.assertGreater(light["Lip Melanin"], 0.85)                   # 唇は肌のメラニンをほぼ保つ(桃色に抜けない)
-        self.assertLess(dark["Lip Thin"], light["Lip Thin"])
-        self.assertAlmostEqual(light["Edge Specular"], 1.0)
-        self.assertLess(dark["Edge Specular"], 0.5)                      # 濃い肌は斜めの面の広い照りを下げる
+        yf, ym = params.derive(age=25, tone=0.2, sex=0.0), params.derive(age=25, tone=0.2, sex=1.0)
+        of, dark = params.derive(age=75, tone=0.2, sex=0.0), params.derive(age=25, tone=0.85)
+        self.assertLess(ym["Lip Color"], yf["Lip Color"])                 # 男性の唇は赤みが少ない
+        self.assertGreater(ym["Lip Melanin"], yf["Lip Melanin"])          # 男性の唇は茶寄り
+        self.assertGreater(of["Lip Melanin"], yf["Lip Melanin"] + 0.15)   # 高齢の唇は肌の色に近づく
+        self.assertLess(yf["Lip Melanin"], 0.8)                           # 若い女性の唇は赤い
+        self.assertGreater(dark["Lip Melanin"], 1.0)                      # 濃い肌の唇は縁が肌より濃い
+        light = params.derive(age=30, tone=0.1)
+        self.assertGreater(light["Edge Specular"], 0.6)
+        self.assertLess(dark["Edge Specular"], 0.3)                       # 濃い肌は斜めの面の照りを大きく減らす
 
     def test_middle_age_shows_wrinkles(self):
         """40 代で、しわ・小じわ・しみが目に見えて出る(前の規則では 45 歳が 30 代に見えた)。60 歳は前と同じ。"""
@@ -112,9 +136,37 @@ class TestParams(unittest.TestCase):
         self.assertAlmostEqual(params.derive(age=60, tone=0.2)["Wrinkles"], 0.66, delta=0.03)
         self.assertGreater(params.derive(age=30, tone=0.2)["SSS Scale"], 3.5)     # 散乱の距離は肌の測定値の並(約 4 mm)
 
+    def test_fine_color_rules(self):
+        """色白の肌は年とともに小さな茶色の点と毛細血管が出る。濃い肌には出ない。濃い肌は透けが短い。"""
+        young, mid, old = (params.derive(age=a, tone=0.12, sun=0.4) for a in (20, 45, 75))
+        dark = params.derive(age=75, tone=0.85, sun=0.4)
+        self.assertLess(young["Freckles"], 0.05)
+        self.assertGreater(mid["Freckles"], 0.08)
+        self.assertEqual(dark["Freckles"], 0.0)
+        self.assertEqual(young["Capillaries"], 0.0)
+        self.assertGreater(old["Capillaries"], 0.6)
+        self.assertEqual(dark["Capillaries"], 0.0)
+        self.assertLess(dark["SSS Scale"], 0.7 * old["SSS Scale"])
+
+    def test_fuzz_rules(self):
+        """うぶ毛: 太さ 0.02 mm、長さ 1 mm ほど。濃い肌は少なく短く、毛の色が濃い。高齢は長い。"""
+        def spec(**m):
+            return params.fuzz_spec(m, params.derive(**m))
+        light, dark, old = spec(age=25, tone=0.15), spec(age=25, tone=0.8), spec(age=75, tone=0.15)
+        self.assertLess(dark["density"], 0.7 * light["density"])
+        self.assertLess(dark["length"], light["length"])
+        self.assertGreater(dark["melanin"], light["melanin"] + 0.2)
+        self.assertGreater(old["length"], 1.1 * light["length"])
+        for s in (light, dark, old):
+            self.assertTrue(5e-6 < s["radius"] < 15e-6, s)
+            self.assertTrue(0.5e-3 < s["length"] < 1.5e-3, s)
+            self.assertTrue(20.0 < s["density"] < 80.0, s)
+        self.assertNotEqual(spec(age=25, seed=3.0)["seed"], light["seed"])
+
     def test_zone_attr_names(self):
         self.assertEqual(params.ZONE_ATTR["Zone Under Eye"], "skc_under_eye")
-        self.assertEqual(len(params.ZONES), 9)
+        self.assertEqual(params.ZONE_ATTR["Zone Lip Upper"], "skc_lip_upper")
+        self.assertEqual(len(params.ZONES), 10)
 
     def test_presets_use_known_keys(self):
         for name, (_label, vals) in params.PRESETS.items():

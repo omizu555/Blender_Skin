@@ -40,13 +40,20 @@ BLOOD_MAX = 0.30            # 真皮に占める血の体積の割合の上限
 EPIDERMIS_MM = 0.07         # 表皮の厚さ(顔)
 THIN_MM = 0.02              # 唇やまぶたの薄い表皮(血の色が強く出る)
 PHEOMELANIN = 0.30          # メラニンのうちフェオメラニン(赤〜黄)の割合
-OXYGENATION = 0.75          # 血の酸素飽和度(動脈と静脈のまじり)
+OXYGENATION = 0.90          # 血の酸素飽和度。赤みで増える血は動脈の側なので高めにとる
+# 血のある場所。血を真皮の全部に一様に入れると、血を増やしたとき赤(600 nm より長い光は深くまで進む)まで大きく減り、
+# 青はほとんど減らず、赤みが藤色・薄紫に寄った(頬の赤みが「薄紫の雲」、唇が桃色。確かめ役 i04〜i06)。
+# 実際の赤み(紅斑)は a* が大きく上がり、b* はあまり動かない。そこで、動く血は浅い真皮の板(毛細血管と浅い血管網)
+# と表皮のすぐ下(毛細血管の輪)に置き、その下の深い層の血は一定にする
+VESSEL_MM = 0.30            # 血の量が動く浅い真皮の板の厚さ
+DEEP_BLOOD = 0.02           # 深い層の血の体積の割合(一定)
+EPI_BLOOD = 0.6             # 表皮の層に入れる血(真皮の血に対する割合。乳頭の毛細血管の輪)
 # 表皮を通る光の道のりの倍率。薄い表皮はほぼまっすぐ通るので、散った光の 2 より小さい。2 のままだと濃い肌の赤が
 # 測定(交差偏光の拡散の色で R 0.15〜0.25、G 0.07〜0.12、B 0.04〜0.08)より低く、灰色に寄った
 EPI_PATH = 1.2
 # カロテン(と黄色い色素)の量。0 では肌が桃色がかった灰色に寄った(b* 6〜12)。1 で実測の b* 15〜19 に入る
 # (Xiao ほか 2017 の頬の測定: 白人 L* 63 a* 12 b* 15、中国人 L* 61 a* 11 b* 16、タイ人 L* 59 a* 11 b* 18)
-CAROTENE = 1.0
+CAROTENE = 0.7              # 血を浅い層に置く作りにしたとき b* が 1.5 上がったので、1.0 から下げた
 
 
 def _g(x, mu, s1, s2):
@@ -103,18 +110,27 @@ def _km_infinite(mua, mus):
 
 
 def reflectance(melanin, blood, pheo=PHEOMELANIN, oxy=OXYGENATION, carotene=CAROTENE, epidermis_mm=EPIDERMIS_MM,
-                epi_blood=0.0, blood_gain=1.0, wl=WL):
-    """肌の分光反射率。melanin と blood は体積の割合(配列でもよい)。返り値の形は (..., 波長)。"""
+                epi_blood=EPI_BLOOD, blood_gain=1.0, vessel_mm=VESSEL_MM, deep_blood=DEEP_BLOOD, wl=WL):
+    """肌の分光反射率。melanin と blood は体積の割合(配列でもよい)。返り値の形は (..., 波長)。
+
+    層は上から、表皮(メラニンと、毛細血管の輪の血)、浅い真皮の板(厚さ vessel_mm。blood の血)、深い層(血は
+    deep_blood で一定)。vessel_mm が None なら、真皮の全部に blood の血を入れる(前の作り)。"""
     cm = np.asarray(melanin, float)[..., None]
     chb = np.minimum(np.asarray(blood, float)[..., None] * blood_gain, 0.9)
     base = mua_baseline(wl)
     mel = (1.0 - pheo) * mua_eumelanin(wl) + pheo * mua_pheomelanin(wl)
     hb = oxy * MUA_OXY + (1.0 - oxy) * MUA_DEOXY
+    car = carotene * 2.0 * mua_carotene(wl)
     mua_e = cm * mel + (1.0 - cm) * base + epi_blood * chb * hb
-    mua_d = chb * hb + (1.0 - chb) * base + carotene * 2.0 * mua_carotene(wl)
+    mua_d = chb * hb + (1.0 - chb) * base + car
     mus = mus_reduced(wl)
     r_e, t_e = _km_layer(mua_e, mus, epidermis_mm, EPI_PATH)
-    r_d = _km_infinite(mua_d, 0.5 * mus + 0.0 * mua_d)     # 真皮の散乱は表皮の半分(Donner & Jensen)
+    if vessel_mm is None:
+        r_d = _km_infinite(mua_d, 0.5 * mus)               # 真皮の散乱は表皮の半分(Donner & Jensen)
+    else:
+        r_deep = _km_infinite(deep_blood * hb + (1.0 - deep_blood) * base + car, 0.5 * mus)
+        r_v, t_v = _km_layer(mua_d, 0.5 * mus, vessel_mm)
+        r_d = r_v + t_v * t_v * r_deep / (1.0 - r_v * r_deep)
     return r_e + t_e * t_e * r_d / (1.0 - r_e * r_d)
 
 

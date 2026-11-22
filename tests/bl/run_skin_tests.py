@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "blender" / "addons"))
 
 import skin_c  # noqa: E402
-from skin_c import api, nodes, params, zones  # noqa: E402
+from skin_c import api, fuzz, nodes, params, zones  # noqa: E402
 
 
 def reset():
@@ -149,6 +149,71 @@ class TestApply(unittest.TestCase):
         api.remove(self.ob)
         self.assertEqual(self.ob.data.materials[0], old)
 
+    def test_fuzz_grows_on_density_attribute(self):
+        """うぶ毛: 生える場所の属性 skc_fuzz がある体にだけ、密度のある面の上に生える。体の形が変わっても面に
+        付いていく。hair=False と肌を外したときは消える。"""
+        api.apply(self.ob, age=30, tone=0.3)
+        self.assertIsNone(fuzz.find(self.ob))                    # 属性が無い体には生えない
+        me = self.ob.data
+        co = np.zeros(len(me.vertices) * 3, np.float32)
+        me.vertices.foreach_get("co", co)
+        top = (co.reshape(-1, 3)[:, 2] > 0.02).astype(np.float32)          # 上の半分だけに生やす
+        me.attributes.new(zones.FUZZ_ATTR, "FLOAT", "POINT").data.foreach_set("value", top)
+        api.apply(self.ob, age=30, tone=0.3)
+        ob = fuzz.find(self.ob)
+        self.assertIsNotNone(ob)
+        self.assertEqual(ob.parent, self.ob)
+        cu = ob.data
+        n = len(cu.curves)
+        sp = params.fuzz_spec({"age": 30, "tone": 0.3}, params.derive(age=30, tone=0.3))
+        # 半径 0.1 m の球の、高さ 0.02 m より上の面積は 2 π r (r − 0.02) = 503 cm2。境の 1 段の面は除く
+        self.assertAlmostEqual(n / (sp["density"] * 503.0), 0.95, delta=0.1)
+        self.assertEqual(len(cu.points), n * fuzz.POINTS)
+        self.assertEqual(cu.surface, self.ob)
+        self.assertIsNotNone(cu.attributes.get(fuzz.UV_ATTR))
+        self.assertIsNotNone(me.attributes.get(fuzz.REST))
+        self.assertEqual(cu.materials[0].node_tree.nodes[0].bl_idname, "ShaderNodeBsdfHairPrincipled")
+
+        def points(o):
+            dg = bpy.context.evaluated_depsgraph_get()
+            dg.update()
+            d = o.evaluated_get(dg).data
+            p = np.zeros(len(d.points) * 3, np.float32)
+            d.position_data.foreach_get("vector", p)
+            return p.reshape(-1, fuzz.POINTS, 3)
+
+        pos = points(ob)
+        self.assertEqual(len(pos), n)
+        r_root = np.linalg.norm(pos[:, 0], axis=1)                # 毛根は面の上(面は平らなので、球より少し内)
+        self.assertTrue(np.all((r_root > 0.0985) & (r_root < 0.1001)), (r_root.min(), r_root.max()))
+        self.assertGreater(float(pos[:, 0, 2].min()), 0.015)      # 密度のない下の半分には生えない
+        length = np.linalg.norm(np.diff(pos, axis=1), axis=2).sum(1)
+        self.assertAlmostEqual(float(np.median(length)) / sp["length"], 1.2, delta=0.3)
+        r_tip = np.linalg.norm(pos[:, -1], axis=1)
+        self.assertGreater(float(np.median(r_tip - r_root)), 0.1e-3)      # 毛先は面から起きている
+        self.assertLess(float((r_tip - r_root).max()), 2.5e-3)
+        # 体の形が変わる(形のキーで 1.2 倍)と、毛根も面に付いていく
+        self.ob.shape_key_add(name="Basis")
+        kb = self.ob.shape_key_add(name="Big")
+        kb.data.foreach_set("co", co * 1.2)
+        kb.value = 1.0
+        r2 = np.linalg.norm(points(ob)[:, 0], axis=1)
+        self.assertTrue(np.all((r2 > 0.1182) & (r2 < 0.1202)), (r2.min(), r2.max()))
+        kb.value = 0.0
+        # 肌の色を変えると、毛の色も変わる(本数は変わらない)
+        mel = cu.materials[0].node_tree.nodes[0].inputs["Melanin"].default_value
+        api.update(self.ob, tone=0.9)
+        self.assertGreater(fuzz.find(self.ob).data.materials[0].node_tree.nodes[0].inputs["Melanin"].default_value,
+                           mel + 0.2)
+        self.assertEqual(len(fuzz.find(self.ob).data.curves), n)
+        api.apply(self.ob, age=30, tone=0.3, hair=False)
+        self.assertIsNone(fuzz.find(self.ob))
+        api.apply(self.ob, age=30, tone=0.3)
+        self.assertIsNotNone(fuzz.find(self.ob))
+        api.remove(self.ob)
+        self.assertIsNone(fuzz.find(self.ob))
+        self.assertEqual([c.name for c in bpy.data.hair_curves if c.name.startswith(fuzz.NAME)], [])
+
     def test_preset_and_overrides(self):
         mat = api.apply(self.ob, preset="old_dark", overrides={"Freckles": 0.9})
         gn = api.group_node(mat)
@@ -202,9 +267,41 @@ class TestApply(unittest.TestCase):
         self.assertEqual(got["skc_lips"], 418)                  # MPFB の lips グループの頂点の数
         self.assertEqual(got["skc_cheek"] % 2, 0)               # 左右対称
         me = body.data
-        gi = body.vertex_groups["skc_lips"].index               # 唇は縁からの輪で段がつく(縁 0.5、内へ 0.75、0.9、1)
-        steps = sorted({round(g.weight, 2) for v in me.vertices for g in v.groups if g.group == gi})
-        self.assertEqual(steps, [0.5, 0.75, 0.9, 1.0])
+        gi = body.vertex_groups["skc_lips"].index               # 唇の重み: 縁(肌との境)で 0.5、奥で 1
+        lw = np.zeros(len(me.vertices), np.float32)
+        for v in me.vertices:
+            for g in v.groups:
+                if g.group == gi:
+                    lw[v.index] = g.weight
+        on = lw > 0.05
+        self.assertAlmostEqual(float(lw[on].min()), 0.5, delta=0.02)
+        self.assertGreater(float(lw[on].max()), 0.98)
+        self.assertGreater(int(((lw > 0.55) & (lw < 0.95)).sum()), 80)     # 奥行きの段がある
+        self.assertGreater(int((np.abs(lw - 0.5) < 0.02).sum()), 30)       # 肌との境の輪
+        # うぶ毛: 顔の前と横に生える。唇・耳・助けの形(眼球、歯など。頂点グループ body の外)には生えない
+        fa = me.attributes[zones.FUZZ_ATTR]
+        fd = np.zeros(len(me.vertices), np.float32)
+        fa.data.foreach_get("value", fd)
+        self.assertGreater(int((fd > 0.5).sum()), 300)
+        self.assertEqual(float(fd[lw > 0.6].max()), 0.0)
+        bg = zones._group(body, ("body",))
+        self.assertEqual(float(fd[bg < 0.5].max()), 0.0)
+        eg = zones._group(body, ("ears",))
+        self.assertEqual(float(fd[eg > 0.5].max()), 0.0)
+        fz = fuzz.find(body)
+        self.assertIsNotNone(fz)
+        self.assertTrue(15000 < len(fz.data.curves) < 70000, len(fz.data.curves))
+        gu = body.vertex_groups["skc_lip_upper"].index         # 上唇: 唇の頂点のおよそ半分。唇の外には無い
+        up = np.zeros(len(me.vertices), np.float32)
+        for v in me.vertices:
+            for g in v.groups:
+                if g.group == gu:
+                    up[v.index] = g.weight
+        self.assertEqual(int(((up > 0.05) & ~on).sum()), 0)
+        frac = float((up[on] > 0.5).mean())
+        self.assertTrue(0.35 < frac < 0.65, frac)
+        zb = zones._basis(body)[:, 2]
+        self.assertGreater(float(zb[on & (up > 0.9)].mean()), float(zb[on & (up < 0.1)].mean()) + 0.003)
         n = len(me.vertices)
         vals = {}
         for name in zones.WRINKLE_ATTRS:                        # しわの向きの属性
@@ -217,6 +314,61 @@ class TestApply(unittest.TestCase):
         self.assertGreater(int((w > 0.3).sum()), 300)           # 顔と首にしわの場所がある
         self.assertLess(int((w > 0.01).sum()), 4000)            # 体には無い
         self.assertTrue(0.0 <= float(vals["skc_wr_on"].min()) and float(vals["skc_wr_on"].max()) <= 0.9)
+        # 受け持つ場所の違う頂点が 1 つの面にあるとき(面の中で位相が飛ぶ)、その面の頂点の重みは 0
+        co = zones._basis(body).copy()
+        co[:, 2] -= float(co[:, 2].min()) + 0.02414
+        faces = zones._faces(me)
+        u, w2, _on, _k, owner = zones.wrinkle_fields(co, faces=faces, with_owner=True)
+        np.testing.assert_allclose(w2, w, atol=1e-6)            # 属性に書かれた値と同じ
+        f = np.where(faces < 0, faces[:, :1], faces)
+        mixed = (owner[f] != owner[f][:, :1]).any(1)
+        self.assertGreater(int(mixed.sum()), 100)
+        self.assertEqual(float(w2[f[mixed]].max()), 0.0)
+        # しわのある面の中では、位相はなだらか(3.5 本より飛ばない)。目尻(扇の中心のそばで向きが急に回る)と、
+        # 助けの形の大きな面(描くときは隠れる)は除く
+        size = np.linalg.norm(co[f].max(1) - co[f].min(1), axis=1)
+        same = ~mixed & (w2[f].max(1) > 0.02) & (owner[f[:, 0]] != 2) & (size < 0.02)
+        self.assertGreater(int(same.sum()), 200)
+        self.assertLess(float((u[f[same]].max(1) - u[f[same]].min(1)).max()), 3.5)
+        # 左右で別のしわ: 目尻は、体の左(+x)だけ位相に 17 が足される(1 本ごとの乱数が左右で別になる)
+        crow = (owner == 2) & (w2 > 0.3)
+        left, right = crow & (co[:, 0] > 0), crow & (co[:, 0] < 0)
+        self.assertGreater(int(left.sum()), 5)
+        self.assertEqual(int(left.sum()), int(right.sum()))
+        self.assertGreater(float(u[left].min()), 10.0)
+        self.assertLess(float(u[right].max()), 7.0)
+
+    def test_wrinkle_owner_spreads_over_faces(self):
+        """しわの場所の受け持ち: 重みのある頂点と同じ面の、重みのない頂点は、その場所の位相をもらう(面の中で位相が
+        飛ばない)。辺だけで切る前の作りは、四角い面の対角の頂点に重みが残った。"""
+        # 首の高さの 3 x 3 の升目(頂点 16 個)。下の 2 段は首のしわの場所、いちばん上の段は受け持ちの外
+        zs = (1.420, 1.436, 1.4515, 1.468)
+        co = np.array([[(ix - 1.5) * 0.004, -0.05, zz] for zz in zs for ix in range(4)], np.float32)
+        faces = np.array([[r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c]
+                          for r in range(3) for c in range(3)], np.int32)
+        u, w, _on, _k, owner = zones.wrinkle_fields(co, faces=faces, with_owner=True)
+        self.assertTrue(np.all(owner[:8] == owner[0]) and owner[0] >= 0)          # 下の 2 段は首
+        self.assertGreater(float(w[:4].min()), 0.3)
+        self.assertTrue(np.all(owner[8:12] == owner[0]))                        # 3 段目は首の受け持ちに入った
+        np.testing.assert_allclose(u[8:12], co[8:12, 2] / 0.016, rtol=1e-5)     # 位相は首の式(高さ / 16 mm)
+        mixed = (owner[faces] != owner[faces][:, :1]).any(1)
+        self.assertEqual(float(w[faces[mixed]].max()) if mixed.any() else 0.0, 0.0)
+
+    def test_lip_depth_on_a_grid(self):
+        """唇の奥行き: 縁(肌との境)の頂点は 0.5、中へ入るほど 1 に近づく。唇の外は 0 のまま。"""
+        nx, nz, step = 11, 7, 0.002
+        co = np.array([[(ix - 5) * step, 0.0, iz * step] for iz in range(nz) for ix in range(nx)], np.float32)
+        lips = np.array([1.0 if 1 <= ix <= 9 and 1 <= iz <= 5 else 0.0 for iz in range(nz) for ix in range(nx)],
+                        np.float32)
+        edges = [(iz * nx + ix, iz * nx + ix + 1) for iz in range(nz) for ix in range(nx - 1)]
+        edges += [(iz * nx + ix, (iz + 1) * nx + ix) for iz in range(nz - 1) for ix in range(nx)]
+        w = zones.lip_depth(co, lips, np.array(edges)).reshape(nz, nx)
+        self.assertTrue(np.all(w[0] == 0.0) and np.all(w[:, 0] == 0.0))            # 唇の外
+        self.assertAlmostEqual(float(w[1, 5]), 0.5, places=5)                      # 縁
+        self.assertGreater(float(w[2, 5]), float(w[1, 5]) + 0.05)
+        self.assertGreater(float(w[3, 5]), float(w[2, 5]) + 0.05)                  # 中ほど奥
+        self.assertAlmostEqual(float(w[3, 4]), float(w[3, 6]), places=5)           # 左右対称
+        np.testing.assert_array_equal(zones.lip_depth(co, np.zeros_like(lips), np.array(edges)), np.zeros_like(lips))
 
     def test_lut_survives_save_and_load(self):
         api.apply(self.ob, age=30, tone=0.3)

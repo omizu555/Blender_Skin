@@ -4,13 +4,14 @@
     mat = api.apply(obj, age=45, tone=0.4)              # 年齢と肌の色から肌を付ける
     api.update(obj, age=70)                             # 上の段のつまみを変える
     api.set_inputs(obj, {"Pores": 1.5})                 # 下の段(節点グループの入力)を直に変える
-    api.remove(obj)                                     # 元の材質に戻す
+    api.remove(obj)                                     # 元の材質に戻す(うぶ毛も消す)
+    api.apply(obj, age=45, hair=False)                  # うぶ毛(細い毛の物体)を生やさない
 """
 import json
 
 import bpy
 
-from . import nodes, params, zones
+from . import fuzz, nodes, params, zones
 
 MAT_PREFIX = "SkinC "
 NODE = "SkinC"
@@ -153,11 +154,13 @@ def _apply_state(obj, mat, master, overrides):
     return vals
 
 
-def apply(obj, preset=None, slots=None, make_zones=True, overrides=None, **master):
+def apply(obj, preset=None, slots=None, make_zones=True, overrides=None, hair=True, **master):
     """obj に SkinC の肌を付ける。返り値は材質。
 
     preset は params.PRESETS の名前。master は上の段のつまみ(age、tone、sex、blood、oil、freckles ...)。
     slots は差し替える材質の欄の番号(既定は 0 番だけ)。overrides は節点グループの入力を直に決める辞書。
+    hair が真なら、うぶ毛(顔の細く短い毛。毛のカーブの物体 "SkinCFuzz <体の名前>")も生やす(fuzz.py)。
+    生える場所の属性 skc_fuzz がある体(hm08 の素体は自動で付く)だけに生える。
     """
     if obj.type != "MESH":
         raise TypeError("メッシュの物体を選んでください")
@@ -184,7 +187,11 @@ def apply(obj, preset=None, slots=None, make_zones=True, overrides=None, **maste
     write_rest(obj)
     ov = {**get_state(mat).get("overrides", {}), **_hand_edits(mat)}
     ov.update(overrides or {})
-    _apply_state(obj, mat, m, ov)
+    vals = _apply_state(obj, mat, m, ov)
+    if hair:
+        fuzz.build(obj, m, vals)
+    else:
+        fuzz.remove(obj)
     return mat
 
 
@@ -200,11 +207,14 @@ def update(obj, overrides=None, reset=False, **master):
     m = {**params.MASTER, **st.get("master", {}), **master}
     ov = {} if reset else {**st.get("overrides", {}), **_hand_edits(mat)}
     ov.update(overrides or {})
-    return _apply_state(obj, mat, m, ov)
+    vals = _apply_state(obj, mat, m, ov)
+    fuzz.update(obj, m, vals)
+    return vals
 
 
 def remove(obj):
-    """元の材質に戻す(元が無ければ欄を空にする)。"""
+    """元の材質に戻す(元が無ければ欄を空にする)。うぶ毛も消す。"""
+    fuzz.remove(obj)
     mat = skin_material(obj)
     prev = json.loads(obj.get(PREV) or "{}")
     me = obj.data
