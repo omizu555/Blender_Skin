@@ -83,12 +83,115 @@ def _write(obj, name, w):
             g.add(np.nonzero(q == val)[0].tolist(), val / 255.0, "REPLACE")
 
 
+# ---- しわの向き(hm08)---------------------------------------------------------
+# しわは「位相」の等高線に沿って走る(nodes.py)。位相は、しわを横切る向きに、しわ 1 本ごとに 1 増える値で、
+# 位相 + 0.5 が整数になる所が溝になる。場所ごとに、位相・重み(深さの倍率)・出はじめ(入力 Wrinkles がこの値を
+# 超えると出る)を、元の形(Basis)の上の位置から決め、頂点の属性 skc_wr_u / skc_wr_w / skc_wr_on に書く。
+# 座標は m。x は左右(絶対値で両側)、z は高さ、y は前後(−y が前)
+WRINKLE_ATTRS = ("skc_wr_u", "skc_wr_w", "skc_wr_on")
+_NASOLABIAL = ((0.0135, 1.512), (0.0200, 1.500), (0.0290, 1.484), (0.0340, 1.468), (0.0340, 1.456))
+_MARIONETTE = ((0.0275, 1.478), (0.0300, 1.463), (0.0290, 1.449))
+
+
+def _win(v, lo, hi, soft):
+    """lo〜hi で 1、外へ soft の幅で 0 に落ちる窓。"""
+    return _smooth((v - (lo - soft)) / soft) * _smooth(((hi + soft) - v) / soft)
+
+
+def _polyline(px, pz, pts):
+    """点から折れ線までの符号つきの距離(進む向きの左が正)と、折れ線に沿った位置 0〜1。"""
+    best = np.full(px.shape, 1e9)
+    sign = np.ones(px.shape)
+    along = np.zeros(px.shape)
+    segs = list(zip(pts, pts[1:]))
+    total = sum(np.hypot(b[0] - a[0], b[1] - a[1]) for a, b in segs)
+    acc = 0.0
+    for (x0, z0), (x1, z1) in segs:
+        dx, dz = x1 - x0, z1 - z0
+        ln = np.hypot(dx, dz)
+        t = np.clip(((px - x0) * dx + (pz - z0) * dz) / (ln * ln), 0.0, 1.0)
+        d = np.hypot(px - (x0 + t * dx), pz - (z0 + t * dz))
+        sel = d < best
+        best[sel] = d[sel]
+        sign[sel] = np.where(dx * (pz - z0) - dz * (px - x0) >= 0.0, 1.0, -1.0)[sel]
+        along[sel] = (acc + t[sel] * ln) / total
+        acc += ln
+    return best * sign, along
+
+
+def wrinkle_fields(co):
+    """元の形の頂点の位置 co から、しわの位相・重み・出はじめを返す(頂点ごと)。"""
+    n = len(co)
+    u, w, on = np.zeros(n, np.float32), np.zeros(n, np.float32), np.zeros(n, np.float32)
+    own = np.zeros(n, np.float32)
+    x, y, z = co[:, 0], co[:, 1], co[:, 2]
+    ax = np.abs(x)
+    head = z > _HEAD_Z
+
+    def put(weight, phase, onset, reach):
+        """reach は、この場所が位相を受け持つ広さ(重みより広い窓)。重みが 0 の頂点にも、いちばん近い場所の位相を
+        入れておく。入れないと、場所の縁の辺の上で位相が一気に 0 へ落ち、細い等高線の束が出る。"""
+        sel = reach > own
+        u[sel], w[sel], on[sel], own[sel] = phase[sel], weight[sel], onset, reach[sel]
+
+    front = _smooth((-0.10 - y) / 0.03)                       # 顔の前の面
+    # 額の横じわ(周期 7.5 mm。外側で少し上がる)
+    put(1.0 * _win(z, 1.580, 1.626, 0.008) * _win(ax, 0.0, 0.050, 0.014) * front * head,
+        (z - 0.12 * ax - 1.580) / 0.0075, 0.10, _win(z, 1.583, 1.70, 0.012) * head)
+    # 眉間の縦じわ(左右 4 mm に 1 本ずつ)
+    gl = np.exp(-0.5 * ((x / 0.011) ** 2 + ((z - 1.571) / 0.008) ** 2))
+    put(0.9 * gl * front * head, x / 0.0085, 0.22, 1.2 * np.exp(-0.5 * ((x / 0.016) ** 2 + ((z - 1.571) / 0.012) ** 2)) * head)
+    # 目尻のしわ(目尻から外へ放射。15 度ごと)
+    dx, dz = ax - 0.0455, z - 1.5495
+    r, th = np.hypot(dx, dz), np.arctan2(dz, dx)
+    side = _smooth((-0.06 - y) / 0.03) * head
+    put(1.0 * _win(r, 0.005, 0.022, 0.004) * _win(th, np.radians(-55), np.radians(50), np.radians(14)) * side,
+        th / np.radians(15.0), 0.0, 1.5 * _win(r, 0.0, 0.03, 0.01) * _smooth(dx / 0.004) * side)
+    # 目の下の細いしわ(目を囲む弧。周期 4 mm)
+    dx2, dz2 = (ax - 0.032) * 0.8, z - 1.549
+    r2 = np.hypot(dx2, dz2)
+    put(0.55 * _win(r2, 0.010, 0.020, 0.003) * _smooth((-0.004 - dz2) / 0.004) * _win(ax, 0.014, 0.048, 0.006) * front * head,
+        r2 / 0.004, 0.05, 1.3 * _win(r2, 0.0, 0.026, 0.006) * _smooth(-dz2 / 0.004) * head)
+    # ほうれい線(小鼻の横から口角の外へ。1 本の溝)
+    d, t = _polyline(ax, z, _NASOLABIAL)
+    put(1.3 * _win(np.abs(d), 0.0, 0.0025, 0.002) * _win(t, 0.05, 0.9, 0.12) * front * head, d / 0.008 + 0.5, 0.15,
+        2.0 * _win(np.abs(d), 0.0, 0.004, 0.004) * _win(t, 0.0, 1.0, 0.1) * head)
+    # 口角から下の溝(マリオネットの線)
+    d, t = _polyline(ax, z, _MARIONETTE)
+    put(1.0 * _win(np.abs(d), 0.0, 0.002, 0.002) * _win(t, 0.05, 0.9, 0.15) * front * head, d / 0.008 + 0.5, 0.40,
+        1.9 * _win(np.abs(d), 0.0, 0.0035, 0.003) * _win(t, 0.0, 1.0, 0.1) * head)
+    # 口のまわりの縦じわ(上唇の上と下唇の下。周期 3.3 mm)
+    lipv = _win(ax, 0.0, 0.020, 0.006) * _smooth((-0.125 - y) / 0.02) * head
+    put(0.6 * _win(z, 1.4960, 1.505, 0.002) * lipv, x / 0.0033, 0.50, 1.6 * _win(z, 1.4955, 1.5065, 0.003) * lipv)
+    put(0.45 * _win(z, 1.4585, 1.466, 0.002) * lipv, x / 0.0033 + 0.3, 0.50, 1.6 * _win(z, 1.4575, 1.467, 0.002) * lipv)
+    # 頬の縦のしわ(高齢。口の横の 2〜3 本の弧。周期 8 mm)
+    put(0.35 * _win(ax, 0.040, 0.056, 0.006) * _win(z, 1.470, 1.508, 0.010) * _smooth((-0.075 - y) / 0.03) * head,
+        (ax + 0.25 * (z - 1.49)) / 0.008, 0.55,
+        0.8 * _win(ax, 0.040, 0.060, 0.010) * _win(z, 1.465, 1.515, 0.012) * head)
+    # 首の横じわ(周期 16 mm。11 mm では木目に見えた)
+    put(0.6 * _win(z, 1.350, 1.428, 0.012) * _smooth((0.0 - y) / 0.03) * _win(ax, 0.0, 0.06, 0.02), z / 0.016, 0.25,
+        _win(z, 1.30, 1.434, 0.004))
+    return u, w, on
+
+
+def _write_attr(obj, name, values):
+    me = obj.data
+    a = me.attributes.get(name)
+    if a is not None and (a.domain != "POINT" or a.data_type != "FLOAT"):
+        me.attributes.remove(a)
+        a = None
+    if a is None:
+        a = me.attributes.new(name, "FLOAT", "POINT")
+    a.data.foreach_set("value", np.asarray(values, np.float32))
+
+
 def ensure(obj, force=False):
-    """場所の頂点グループを用意する。返り値は {名前: 重みのある頂点の数(今あるものは -1)}。hm08 でなければ今あるものだけ。"""
+    """場所の頂点グループとしわの向きの属性を用意する。返り値は {名前: 重みのある頂点の数(今あるものは -1)}。
+    hm08 でなければ今あるものだけを返す。"""
     have = {n: -1 for n in ATTRS if obj.vertex_groups.get(n) is not None}
     if not is_hm08(obj):
         return have
-    if not force and len(have) == len(ATTRS):
+    if not force and len(have) == len(ATTRS) and all(obj.data.attributes.get(a) is not None for a in WRINKLE_ATTRS):
         return have
     co = _basis(obj)
     zmin = float(co[:, 2].min())
@@ -115,6 +218,8 @@ def ensure(obj, force=False):
     for name, w in (("skc_lips", lips), ("skc_ear", ears), ("skc_nail", nails)):
         _write(obj, name, w)
         out[name] = int((w > 0.05).sum())
+    for name, vals in zip(WRINKLE_ATTRS, wrinkle_fields(co)):
+        _write_attr(obj, name, vals)
     return out
 
 
@@ -123,3 +228,7 @@ def clear(obj):
         g = obj.vertex_groups.get(name)
         if g is not None:
             obj.vertex_groups.remove(g)
+    for name in WRINKLE_ATTRS:
+        a = obj.data.attributes.get(name)
+        if a is not None:
+            obj.data.attributes.remove(a)

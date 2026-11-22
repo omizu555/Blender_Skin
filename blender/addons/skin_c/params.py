@@ -7,7 +7,7 @@
 
 # ---- 節点グループの入力 ------------------------------------------------------
 # (名前, 型, 既定, 最小, 最大, 区分, 日本語の名前, 説明)   型: F 数、C 色、V ベクトル、Z 場所の重み(値を見せない)、
-#   P 位置(頂点の属性をつなぐ。値を見せない)
+#   P 位置(頂点の属性をつなぐ。値を見せない)、A 数の属性(頂点の属性をつなぐ。値を見せない)
 PANELS = [
     ("Color", "色"),
     ("Spots", "しみ・そばかす"),
@@ -69,6 +69,11 @@ INPUTS = [
     ("Zone Lips", "Z", 0.0, 0.0, 1.0, "Zones", "唇", ""),
     ("Zone Ear", "Z", 0.0, 0.0, 1.0, "Zones", "耳", ""),
     ("Zone Nail", "Z", 0.0, 0.0, 1.0, "Zones", "爪", ""),
+    ("Wrinkle Phase", "A", 0.0, None, None, "Zones", "しわの位相",
+     "しわを横切る向きに、しわ 1 本ごとに 1 増える値(頂点の属性 skc_wr_u)。しわはこの値の等高線に沿って走る"),
+    ("Wrinkle Weight", "A", 0.0, None, None, "Zones", "しわの重み", "しわの深さの倍率(頂点の属性 skc_wr_w)"),
+    ("Wrinkle Onset", "A", 0.0, None, None, "Zones", "しわの出はじめ",
+     "入力 Wrinkles がこの値を超えると出はじめる(頂点の属性 skc_wr_on。目尻 0、額 0.1、口のまわり 0.5 など)"),
 
     ("Scale", "F", 1.0, 0.0001, 1000.0, "Setup", "1 単位の長さ(m)", "物体の座標 1 が何メートルか"),
     ("Seed", "F", 0.0, 0.0, 1000.0, "Setup", "乱数の種", "模様の位置をずらす"),
@@ -79,6 +84,7 @@ INPUTS = [
 INPUT_NAMES = [i[0] for i in INPUTS]
 DEFAULTS = {i[0]: i[2] for i in INPUTS}
 ZONES = [i[0] for i in INPUTS if i[1] == "Z"]
+ATTR_INPUTS = {"Wrinkle Phase": "skc_wr_u", "Wrinkle Weight": "skc_wr_w", "Wrinkle Onset": "skc_wr_on"}
 REST_ATTR = "skc_rest"                                  # 変形の前の位置(物体の座標)の頂点の属性
 ZONE_ATTR = {z: "skc_" + z[5:].lower().replace(" ", "_") for z in ZONES}   # "Zone Under Eye" -> "skc_under_eye"
 
@@ -184,7 +190,7 @@ def derive(master=None, **kw):
     out["Pore Size"] = _curve(age, [(0, 0.7), (18, 0.9), (30, 1.0), (50, 1.2), (80, 1.35)]) * (1.0 + 0.12 * sex)
     out["Micro Relief"] = _curve(wage, [(0, 0.5), (20, 0.9), (40, 1.1), (60, 1.5), (80, 2.0)]) * (1.0 - 0.6 * smooth)
     out["Fine Wrinkles"] = min(1.0, _ramp(wage, 28, 75) ** 1.2) * (1.0 - 0.5 * smooth)
-    out["Wrinkles"] = min(1.0, _ramp(wage, 38, 85) ** 1.4)
+    out["Wrinkles"] = _curve(wage, [(25, 0.0), (35, 0.15), (45, 0.35), (55, 0.55), (65, 0.75), (75, 0.9), (85, 1.0)])
     out["Lip Lines"] = _curve(age, [(0, 0.5), (20, 0.9), (50, 1.3), (80, 2.0)])
     out["Diffuse Detail"] = 0.5 + 0.2 * old
 

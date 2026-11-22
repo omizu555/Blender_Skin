@@ -88,6 +88,14 @@ def _build_material(name):
         a.location = (-320, -40 * i)
         a.hide = True
         nt.links.new(a.outputs["Factor"], gn.inputs[zone])
+    for i, (name, attr) in enumerate(params.ATTR_INPUTS.items()):
+        a = nt.nodes.new("ShaderNodeAttribute")
+        a.attribute_type = "GEOMETRY"
+        a.attribute_name = attr
+        a.name = a.label = attr
+        a.location = (-320, -40 * (len(params.ZONES) + i))
+        a.hide = True
+        nt.links.new(a.outputs["Factor"], gn.inputs[name])
     rest = nt.nodes.new("ShaderNodeAttribute")
     rest.attribute_type = "GEOMETRY"
     rest.attribute_name = params.REST_ATTR
