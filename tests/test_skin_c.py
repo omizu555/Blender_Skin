@@ -102,6 +102,16 @@ class TestParams(unittest.TestCase):
         self.assertAlmostEqual(light["Edge Specular"], 1.0)
         self.assertLess(dark["Edge Specular"], 0.5)                      # 濃い肌は斜めの面の広い照りを下げる
 
+    def test_middle_age_shows_wrinkles(self):
+        """40 代で、しわ・小じわ・しみが目に見えて出る(前の規則では 45 歳が 30 代に見えた)。60 歳は前と同じ。"""
+        m = params.derive(age=45, tone=0.12, sun=0.4)
+        self.assertGreater(m["Wrinkles"], 0.4)
+        self.assertGreater(m["Fine Wrinkles"], 0.35)
+        self.assertGreater(m["Age Spots"], 0.12)
+        self.assertEqual(params.derive(age=22, tone=0.2)["Wrinkles"], 0.0)
+        self.assertAlmostEqual(params.derive(age=60, tone=0.2)["Wrinkles"], 0.66, delta=0.03)
+        self.assertGreater(params.derive(age=30, tone=0.2)["SSS Scale"], 3.5)     # 散乱の距離は肌の測定値の並(約 4 mm)
+
     def test_zone_attr_names(self):
         self.assertEqual(params.ZONE_ATTR["Zone Under Eye"], "skc_under_eye")
         self.assertEqual(len(params.ZONES), 9)

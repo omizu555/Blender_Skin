@@ -59,7 +59,7 @@ INPUTS = [
     ("Rough Variation", "F", 0.5, 0.0, 1.0, "Specular", "照りのむら", "粗さと皮脂のむら"),
     ("Fuzz", "F", 0.2, 0.0, 1.0, "Specular", "産毛の照り", "輪郭のやわらかい照り"),
 
-    ("SSS Scale", "F", 2.5, 0.0, 20.0, "Subsurface", "散乱の距離(mm)", "赤い光が肌の中を進む距離"),
+    ("SSS Scale", "F", 4.0, 0.0, 20.0, "Subsurface", "散乱の距離(mm)", "赤い光が肌の中を進む距離(肌の測定値は 4 mm 前後)"),
     ("SSS Radius", "V", (1.0, 0.37, 0.19), None, None, "Subsurface", "散乱の比(赤・緑・青)", "色ごとの距離の比"),
     ("SSS Anisotropy", "F", 0.8, 0.0, 0.95, "Subsurface", "散乱の向き", "0 で四方、大きいほど前へ"),
     ("Backface Dark", "F", 1.0, 0.0, 1.0, "Subsurface", "裏面を暗く", "面の裏(口の中から見える皮膚の裏)を暗くする"),
@@ -166,7 +166,7 @@ def derive(master=None, **kw):
     smooth = float(m["smooth"])
     dark = _ramp(tone, 0.35, 0.8)                       # 濃い肌の度合い
     light = 1.0 - _ramp(tone, 0.1, 0.5)                 # 色白の度合い
-    wage = age - 10.0 * dark                            # しわの年齢(濃い肌は遅い)
+    wage = age - 8.0 * dark                             # しわの年齢(濃い肌は遅い)
     old = _ramp(age, 45.0, 80.0)
     child = 1.0 - _ramp(age, 8.0, 18.0)
     teen = max(0.0, 1.0 - abs(age - 17.0) / 6.0)
@@ -192,7 +192,8 @@ def derive(master=None, **kw):
 
     out["Freckles"] = float(m["freckles"]) * (1.0 - 0.7 * dark)
     out["Freckle Size"] = 1.0 + 0.3 * _ramp(age, 30, 60)
-    out["Age Spots"] = min(1.0, (_ramp(age, 38, 80) ** 1.3) * (0.45 + 0.9 * float(m["sun"])) * (1.0 - 0.45 * dark))
+    out["Age Spots"] = min(1.0, _curve(age, [(30, 0.0), (45, 0.2), (60, 0.43), (75, 0.88), (85, 1.0)])
+                           * (0.45 + 0.9 * float(m["sun"])) * (1.0 - 0.45 * dark))
     out["Moles"] = float(m["moles"]) * (0.4 + 0.6 * _ramp(age, 5, 25))
     out["Redness Spots"] = min(1.0, float(m["blemish"]) + 0.35 * teen + 0.15 * old * light)
     out["Veins"] = min(1.0, (0.05 + 0.5 * _ramp(age, 55, 90)) * (0.4 + 0.6 * light))
@@ -201,8 +202,11 @@ def derive(master=None, **kw):
                     * (1.0 + 0.3 * sex) * (1.0 - 0.7 * smooth))
     out["Pore Size"] = _curve(age, [(0, 0.7), (18, 0.9), (30, 1.0), (50, 1.2), (80, 1.35)]) * (1.0 + 0.12 * sex)
     out["Micro Relief"] = _curve(wage, [(0, 0.5), (20, 0.9), (40, 1.1), (60, 1.5), (80, 2.0)]) * (1.0 - 0.6 * smooth)
-    out["Fine Wrinkles"] = min(1.0, _ramp(wage, 28, 75) ** 1.2) * (1.0 - 0.5 * smooth)
-    out["Wrinkles"] = _curve(wage, [(25, 0.0), (35, 0.15), (45, 0.35), (55, 0.55), (65, 0.75), (75, 0.9), (85, 1.0)])
+    # しわ・小じわ・しみは 40 代で目に見えて出る。前の曲線(45 歳でしわ 0.35、小じわ 0.3、しみ 0.1)は、45 歳の色白の
+    # 女性が 34〜38 歳に見えた(確かめ役 i06、i07、r2_1。目尻のしわ以外に年齢の印がない)。しわの深さは Wrinkles の
+    # 2 乗に近いので、40〜50 代を持ち上げる。60 歳は前と同じ(60 歳の男性は 62〜65 歳に見えていた)
+    out["Fine Wrinkles"] = _curve(wage, [(26, 0.0), (45, 0.42), (60, 0.63), (75, 1.0)]) * (1.0 - 0.5 * smooth)
+    out["Wrinkles"] = _curve(wage, [(25, 0.0), (35, 0.18), (45, 0.46), (55, 0.58), (65, 0.74), (75, 0.92), (85, 1.0)])
     out["Lip Lines"] = _curve(age, [(0, 0.5), (20, 0.9), (50, 1.3), (80, 2.0)])
     out["Diffuse Detail"] = 0.5 + 0.2 * old
 
@@ -211,12 +215,12 @@ def derive(master=None, **kw):
     out["Oil"] = min(1.0, 0.65 * oil * oil_age * (1.0 + 0.2 * sex) * (1.0 + 0.4 * dark))
     out["Oil Roughness"] = 0.25 + 0.06 * old
     out["Roughness"] = 0.50 + 0.07 * old + 0.03 * child - 0.05 * (oil - 0.5) - 0.02 * smooth - 0.07 * dark
-    out["Specular"] = 0.42
-    out["Edge Specular"] = 1.0 - 0.8 * dark                # 濃い肌は、斜めの面の広い照りが灰色の膜に見える
+    out["Specular"] = 0.42 - 0.06 * dark                    # 濃い肌は広い照りが色を灰色に薄めるので少し下げる
+    out["Edge Specular"] = 1.0 - 0.92 * dark               # 濃い肌は、斜めの面の広い照りが灰色の膜に見える
     out["Rough Variation"] = 0.45 + 0.3 * old
     out["Fuzz"] = (0.18 + 0.12 * child - 0.05 * sex) * (1.0 - 0.6 * dark)
 
-    out["SSS Scale"] = 2.5 * (1.0 + 0.25 * child + 0.1 * old)              # 子どもと高齢の薄い肌は少し透ける
+    out["SSS Scale"] = 4.0 * (1.0 + 0.25 * child + 0.1 * old)              # 子どもと高齢の薄い肌は少し透ける
     out["Seed"] = float(m["seed"])
     for name, kind, _d, lo, hi, *_rest in INPUTS:            # 範囲に収める
         if kind == "F":
