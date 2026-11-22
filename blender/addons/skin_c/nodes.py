@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 12
+VERSION = 13
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -437,7 +437,10 @@ def build_group(name=GROUP):
     G.put(tint.inputs[1], 1.0)
     G.put(tint.inputs[2], G.madd(w, -0.10, 1.0))
     col = G.mixc(1.0, col, tint.outputs[0], blend="MULTIPLY")
-    albedo = G.mixc(G.inp("Albedo Mix"), col, G.inp("Albedo Override"))
+    hsv = G.node("ShaderNodeHueSaturation")
+    G.put(hsv.inputs["Saturation"], G.inp("Saturation"))
+    G.put(hsv.inputs["Color"], col)
+    albedo = G.mixc(G.inp("Albedo Mix"), hsv.outputs["Color"], G.inp("Albedo Override"))
 
     # ---- 凹凸(高さ mm)----
     G.section("凹凸")
@@ -504,7 +507,10 @@ def build_group(name=GROUP):
                   G.mul(cav, 0.12))
     rough = G.mix(G.mul(lips, 0.8), rough, 0.36)
     rough = G.mix(nail, rough, 0.2)
-    oilz = G.clamp01(G.sub(G.add(0.65, G.mul(nose, 0.55), G.mul(forehead, 0.4), G.mul(chin, 0.25)), G.mul(eye, 0.2)))
+    # 皮脂は額・鼻・顎(T ゾーン)で多く、頬骨に少し、ほかは少ない。全面が同じだと「全面つや消し」か「全面てかり」に見えた
+    tzone = G.add(G.mul(nose, 0.9), G.mul(forehead, 0.65), G.mul(chin, 0.45))
+    oilz = G.clamp01(G.sub(G.add(0.3, tzone, G.mul(cheek, 0.25)), G.mul(eye, 0.2)))
+    rough = G.sub(rough, G.mul(tzone, 0.05))
     ov = G.smooth(G.noise(G.offset(P, (3.0, 5.0, 8.0)), 1 / 2.5, 3.0, 0.6), 0.3, 0.7)
     coat = G.mul(G.inp("Oil"), oilz, G.madd(cav, -0.7, 1.0), G.mix(G.inp("Rough Variation"), 1.0, G.madd(ov, 1.4, 0.3)))
     coat = G.mx(coat, G.mul(lips, 0.22))
@@ -531,7 +537,10 @@ def build_group(name=GROUP):
     G.put(a.inputs["Roughness"], 0.6)
     G.put(a.inputs["Sheen Weight"], G.mul(G.inp("Fuzz"), G.inv(G.clamp01(G.add(lips, nail)))))
     G.put(a.inputs["Sheen Roughness"], 0.5)
-    G.put(a.inputs["Sheen Tint"], (1.0, 0.95, 0.9, 1.0))
+    tint = G.node("ShaderNodeGamma")                          # 産毛の照りは肌の色に寄せる(白いと濃い肌が灰をかぶって見えた)
+    G.put(tint.inputs["Color"], albedo)
+    G.put(tint.inputs["Gamma"], 0.5)
+    G.put(a.inputs["Sheen Tint"], tint.outputs["Color"])
     G.put(a.inputs["Normal"], n_diff)
 
     b = G.node("ShaderNodeBsdfPrincipled")

@@ -22,6 +22,7 @@ INPUTS = [
     ("Melanin", "F", 0.50, 0.0, 1.0, "Color", "メラニン", "肌の色の濃さ(色の表の横)。色白 0.36 〜 色黒 0.95"),
     ("Blood", "F", 0.42, 0.0, 1.0, "Color", "血色", "血の量(色の表の縦)。青白い 0.3 〜 赤い 0.6"),
     ("Warmth", "F", 0.0, -1.0, 1.0, "Color", "黄み", "正で黄み(オリーブ)、負で桃色寄り"),
+    ("Saturation", "F", 1.0, 0.0, 2.0, "Color", "彩度", "肌の色の彩度の倍率"),
     ("Tone Variation", "F", 0.3, 0.0, 1.0, "Color", "色むら(大)", "数 cm の大きさのメラニンのむら"),
     ("Mottle", "F", 0.3, 0.0, 1.0, "Color", "血色のむら", "数 mm 〜 1 cm の赤みのまだら"),
     ("Flush", "F", 0.4, 0.0, 1.0, "Color", "頬・鼻・耳の赤み", "場所の重み(頬、鼻、耳、顎)の赤み"),
@@ -171,15 +172,16 @@ def derive(master=None, **kw):
     out["Melanin"] = melanin_u(tone) + 0.02 * old * (1.0 - dark)           # 年とともに少し濃く(光老化)
     blood = _curve(age, [(0, 0.47), (10, 0.46), (20, 0.43), (40, 0.42), (60, 0.40), (80, 0.38), (100, 0.37)])
     out["Blood"] = blood + 0.10 * (float(m["blood"]) - 0.5) + 0.01 * sex
-    out["Warmth"] = float(m["warmth"]) + 0.25 * old + 0.15 * _ramp(tone, 0.2, 0.45) * (1.0 - dark)
+    out["Warmth"] = float(m["warmth"]) + 0.25 * old + 0.15 * _ramp(tone, 0.2, 0.45) * (1.0 - dark) + 0.4 * dark
+    out["Saturation"] = 1.0 + 0.2 * dark                    # 濃い肌は灰色にくすんで見えやすい
     out["Tone Variation"] = (0.2 + 0.3 * _ramp(age, 25, 75) + 0.3 * float(m["sun"]) + 0.15 * dark) * (1.0 - 0.6 * smooth)
     out["Mottle"] = (0.25 + 0.35 * _ramp(age, 30, 75) + 0.2 * child + 0.3 * float(m["blemish"])) * (1.0 - 0.6 * smooth)
     out["Flush"] = (_curve(age, [(0, 0.75), (10, 0.7), (20, 0.45), (40, 0.4), (60, 0.45), (80, 0.5)])
                     + 0.3 * (float(m["blood"]) - 0.5) + 0.1 * sex * _ramp(age, 40, 60))
     out["Lip Color"] = _curve(age, [(0, 0.8), (20, 0.75), (40, 0.68), (60, 0.55), (80, 0.42), (100, 0.38)])
     out["Lip Melanin"] = 0.3 + 0.7 * dark + 0.1 * old
-    out["Eye Area Dark"] = 0.15 + 0.35 * _ramp(age, 30, 75) + 0.3 * dark
-    out["Under Eye"] = (0.12 + 0.4 * _ramp(age, 28, 70)) * (1.0 - 0.5 * smooth)
+    out["Eye Area Dark"] = 0.15 + 0.35 * _ramp(age, 30, 75) + 0.1 * dark
+    out["Under Eye"] = (0.12 + 0.4 * _ramp(age, 28, 70)) * (1.0 - 0.5 * smooth) * (1.0 - 0.6 * dark)
 
     out["Freckles"] = float(m["freckles"]) * (1.0 - 0.7 * dark)
     out["Freckle Size"] = 1.0 + 0.3 * _ramp(age, 30, 60)
@@ -199,12 +201,12 @@ def derive(master=None, **kw):
 
     oil = float(m["oil"])
     oil_age = _curve(age, [(0, 0.35), (10, 0.45), (17, 1.15), (30, 1.0), (50, 0.8), (70, 0.55), (90, 0.45)])
-    out["Oil"] = min(1.0, 0.42 * oil * oil_age * (1.0 + 0.2 * sex))
+    out["Oil"] = min(1.0, 0.65 * oil * oil_age * (1.0 + 0.2 * sex) * (1.0 + 0.7 * dark))
     out["Oil Roughness"] = 0.33 + 0.05 * old
-    out["Roughness"] = 0.50 + 0.07 * old + 0.03 * child - 0.05 * (oil - 0.5) - 0.02 * smooth
+    out["Roughness"] = 0.50 + 0.07 * old + 0.03 * child - 0.05 * (oil - 0.5) - 0.02 * smooth - 0.07 * dark
     out["Specular"] = 0.5
     out["Rough Variation"] = 0.45 + 0.3 * old
-    out["Fuzz"] = 0.18 + 0.12 * child - 0.05 * sex
+    out["Fuzz"] = (0.18 + 0.12 * child - 0.05 * sex) * (1.0 - 0.6 * dark)
 
     out["SSS Scale"] = 2.5 * (1.0 + 0.25 * child + 0.1 * old)              # 子どもと高齢の薄い肌は少し透ける
     out["Seed"] = float(m["seed"])
