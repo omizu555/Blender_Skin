@@ -1,0 +1,509 @@
+"""SkinC の材質の節点グループを組み立てる。
+
+作り:
+  - 模様はすべて「元の形の上の位置(mm)」で作る。入力 Position に、変形の前の位置を書いた頂点の属性 skc_rest を
+    つなぐ(api.apply が書く)。骨や表情で動かしても模様が流れない。大きさは実寸(毛穴の間隔 0.8 mm など)。
+    Generated 座標は使わない(face_c の頭ではゆがんだ升目になった。tmp/skin_c/t0/dbgc_all.png)。
+  - 色は、メラニン(横)と血(縦)の色の表(biophys.build_lut の絵)を引く。場所の重み、まだら、そばかす、しみ、ほくろは
+    メラニンと血の量を動かす(色そのものは塗らない)。唇とまぶたは、表皮の薄い表と混ぜる。
+  - 凹凸は高さ(mm)で作り、Bump の法線にする。肌の色の陰には細かい凹凸を弱く、照りには全部出す
+    (肌の中で散る光は細かい凹凸をぼかす。tools/real_portrait/skin_body.py の split_diffuse_normal で確かめた作り)。
+  - 照りは、広い照り(角質)と鋭い照り(皮脂の膜。Coat)の 2 つ。毛穴と溝の中は照りを下げ、粗くする。
+"""
+import bpy
+
+from . import biophys, params
+
+GROUP = "SkinC"
+VERSION = 4
+LUT = "SkinC LUT"
+LUT_THIN = "SkinC LUT Thin"
+LUT_N = 64
+
+_SOCK = {"F": "NodeSocketFloat", "Z": "NodeSocketFloat", "C": "NodeSocketColor", "V": "NodeSocketVector",
+         "P": "NodeSocketVector"}
+
+
+# ---- 色の表の絵 ---------------------------------------------------------------
+def ensure_lut(force=False):
+    """色の表の絵(普通の表皮、薄い表皮)を作る。あれば使う。場面に埋め込む(pack)。"""
+    import numpy as np
+    out = []
+    for name, kw in ((LUT, {}), (LUT_THIN, {"epidermis_mm": biophys.THIN_MM, "carotene": 0.2, "blood_gain": 1.6})):
+        img = bpy.data.images.get(name)
+        if img is not None and not force and img.size[0] == LUT_N and img.get("skin_c_version") == VERSION:
+            out.append(img)
+            continue
+        if img is None:
+            img = bpy.data.images.new(name, LUT_N, LUT_N, alpha=False, float_buffer=True)
+        # 色空間は画素を入れる前に決める(後で変えると、作った絵が初期の黒に作り直される)
+        img.colorspace_settings.name = "Non-Color"
+        lut = biophys.build_lut(LUT_N, **kw)
+        rgba = np.ones((LUT_N, LUT_N, 4), np.float32)
+        rgba[..., :3] = lut
+        img.pixels.foreach_set(rgba.ravel())
+        img.update()
+        img["skin_c_version"] = VERSION
+        img.use_fake_user = True
+        try:
+            img.pack()
+        except RuntimeError:
+            pass
+        out.append(img)
+    return out
+
+
+# ---- 節点を足す道具 -----------------------------------------------------------
+class Graph:
+    """節点の木に節点を足す。引数は数・組(ベクトル、色)・ソケットのどれでもよい。返り値は出力のソケット。"""
+
+    def __init__(self, tree):
+        self.t = tree
+        self.frame = None
+        self._gin = {}
+
+    def section(self, title):
+        f = self.t.nodes.new("NodeFrame")
+        f.label = title
+        f.label_size = 28
+        self.frame = f
+        return f
+
+    def node(self, kind, **props):
+        n = self.t.nodes.new(kind)
+        for k, v in props.items():
+            setattr(n, k, v)
+        n.parent = self.frame
+        return n
+
+    def put(self, sock, val):
+        if val is None:
+            return
+        if isinstance(val, bpy.types.NodeSocket):
+            self.t.links.new(val, sock)
+        elif isinstance(val, (tuple, list)):
+            dv = sock.default_value
+            for i in range(min(len(val), len(dv))):
+                dv[i] = val[i]
+        else:
+            sock.default_value = val
+
+    def inp(self, name):
+        key = self.frame
+        n = self._gin.get(key)
+        if n is None:
+            n = self.node("NodeGroupInput")
+            self._gin[key] = n
+        return n.outputs[name]
+
+    # 数
+    def math(self, op, a, b=None, c=None, clamp=False):
+        n = self.node("ShaderNodeMath", operation=op, use_clamp=clamp)
+        for i, v in enumerate((a, b, c)):
+            self.put(n.inputs[i], v)
+        return n.outputs[0]
+
+    def add(self, *xs):
+        out = xs[0]
+        for x in xs[1:]:
+            out = self.math("ADD", out, x)
+        return out
+
+    def mul(self, *xs):
+        out = xs[0]
+        for x in xs[1:]:
+            out = self.math("MULTIPLY", out, x)
+        return out
+
+    def sub(self, a, b):
+        return self.math("SUBTRACT", a, b)
+
+    def div(self, a, b):
+        return self.math("DIVIDE", a, b)
+
+    def clamp01(self, x):
+        return self.math("ADD", x, 0.0, clamp=True)
+
+    def madd(self, a, b, c):
+        return self.math("MULTIPLY_ADD", a, b, c)
+
+    def inv(self, x):
+        return self.math("SUBTRACT", 1.0, x)
+
+    def mx(self, a, b):
+        return self.math("MAXIMUM", a, b)
+
+    def mn(self, a, b):
+        return self.math("MINIMUM", a, b)
+
+    def mix(self, t, a, b):
+        n = self.node("ShaderNodeMix", data_type="FLOAT", clamp_factor=True)
+        self.put(n.inputs[0], t)
+        self.put(n.inputs[2], a)
+        self.put(n.inputs[3], b)
+        return n.outputs[0]
+
+    def mixc(self, t, a, b, blend="MIX"):
+        n = self.node("ShaderNodeMix", data_type="RGBA", blend_type=blend, clamp_factor=True)
+        self.put(n.inputs[0], t)
+        self.put(n.inputs[6], a)
+        self.put(n.inputs[7], b)
+        return n.outputs[2]
+
+    def mixv(self, t, a, b):
+        n = self.node("ShaderNodeMix", data_type="VECTOR", clamp_factor=True)
+        self.put(n.inputs[0], t)
+        self.put(n.inputs[4], a)
+        self.put(n.inputs[5], b)
+        return n.outputs[1]
+
+    def smooth(self, x, e0, e1):
+        """e0 で 0、e1 で 1 のなめらかな段(e0 > e1 なら逆向き)。"""
+        n = self.node("ShaderNodeMapRange", interpolation_type="SMOOTHSTEP", clamp=True)
+        self.put(n.inputs[0], x)
+        self.put(n.inputs[1], e0)
+        self.put(n.inputs[2], e1)
+        return n.outputs[0]
+
+    def centered(self, x):
+        """0〜1 を −1〜1 に。"""
+        return self.madd(x, 2.0, -1.0)
+
+    # ベクトル
+    def vmath(self, op, a, b=None, scale=None):
+        n = self.node("ShaderNodeVectorMath", operation=op)
+        self.put(n.inputs[0], a)
+        if b is not None:
+            self.put(n.inputs[1], b)
+        if scale is not None:
+            self.put(n.inputs[3], scale)
+        return n.outputs[0]
+
+    def offset(self, v, o):
+        return self.vmath("ADD", v, o)
+
+    def sep(self, v):
+        n = self.node("ShaderNodeSeparateXYZ")
+        self.put(n.inputs[0], v)
+        return n.outputs[0], n.outputs[1], n.outputs[2]
+
+    def comb(self, x, y, z=0.0):
+        n = self.node("ShaderNodeCombineXYZ")
+        for i, v in enumerate((x, y, z)):
+            self.put(n.inputs[i], v)
+        return n.outputs[0]
+
+    # 模様
+    def noise(self, vec, scale, detail=2.0, rough=0.5, out="Factor", dist=0.0):
+        n = self.node("ShaderNodeTexNoise", noise_dimensions="3D")
+        self.put(n.inputs["Vector"], vec)
+        self.put(n.inputs["Scale"], scale)
+        self.put(n.inputs["Detail"], detail)
+        self.put(n.inputs["Roughness"], rough)
+        self.put(n.inputs["Distortion"], dist)
+        return n.outputs[out]
+
+    def voronoi(self, vec, scale, feature="F1", rand=1.0):
+        n = self.node("ShaderNodeTexVoronoi", voronoi_dimensions="3D", feature=feature)
+        self.put(n.inputs["Vector"], vec)
+        self.put(n.inputs["Scale"], scale)
+        self.put(n.inputs["Randomness"], rand)
+        return n
+
+    def arrange(self):
+        """節点を、出力からの深さの列に並べる(見やすさのため)。"""
+        t = self.t
+        depth = {}
+        outs = [n for n in t.nodes if n.bl_idname == "NodeGroupOutput"]
+        stack = [(n, 0) for n in outs]
+        while stack:
+            n, d = stack.pop()
+            if depth.get(n.name, -1) >= d:
+                continue
+            depth[n.name] = d
+            for s in n.inputs:
+                for l in s.links:
+                    stack.append((l.from_node, d + 1))
+        rows = {}
+        for n in t.nodes:
+            if n.bl_idname == "NodeFrame":
+                continue
+            d = depth.get(n.name, 0)
+            k = rows.get(d, 0)
+            rows[d] = k + 1
+            n.parent = None
+            n.location = (-d * 220.0, -k * 190.0)
+            n.hide = n.bl_idname not in ("NodeGroupOutput", "ShaderNodeBsdfPrincipled", "ShaderNodeTexImage")
+        for n in t.nodes:
+            if n.bl_idname == "NodeGroupInput":
+                for s in n.outputs:
+                    s.hide = not s.is_linked
+        for n in [n for n in t.nodes if n.bl_idname == "NodeFrame"]:
+            t.nodes.remove(n)
+
+
+# ---- 入出力 -------------------------------------------------------------------
+def _interface(g):
+    it = g.interface
+    it.new_socket(name="BSDF", in_out="OUTPUT", socket_type="NodeSocketShader")
+    for nm, st in (("Height", "NodeSocketFloat"), ("Albedo", "NodeSocketColor"), ("Roughness", "NodeSocketFloat"),
+                   ("Normal", "NodeSocketVector")):
+        it.new_socket(name=nm, in_out="OUTPUT", socket_type=st)
+    panels = {key: it.new_panel(f"{key} / {ja}", default_closed=key in ("Zones", "Setup")) for key, ja in params.PANELS}
+    for name, kind, default, lo, hi, panel, ja, desc in params.INPUTS:
+        s = it.new_socket(name=name, in_out="INPUT", socket_type=_SOCK[kind], parent=panels[panel])
+        s.description = f"{ja}。{desc}" if desc else ja
+        if kind in ("F", "Z"):
+            s.default_value = default
+            s.min_value, s.max_value = lo, hi
+            if lo == 0.0 and hi == 1.0:
+                s.subtype = "FACTOR"
+            if kind == "Z":
+                s.hide_value = True
+        else:
+            s.default_value = default
+            if kind == "P":
+                s.hide_value = True
+
+
+# ---- 本体 ---------------------------------------------------------------------
+def build_group(name=GROUP):
+    """節点グループを作って返す(同じ名前があれば作り直す)。"""
+    old = bpy.data.node_groups.get(name)
+    g = bpy.data.node_groups.new(name, "ShaderNodeTree")
+    g["skin_c_version"] = VERSION
+    _interface(g)
+    lut, lut_thin = ensure_lut()
+    G = Graph(g)
+
+    # ---- 座標(元の形の上の位置 mm)----
+    G.section("座標")
+    mm = G.math("MULTIPLY", G.inp("Scale"), 1000.0)
+    p0 = G.vmath("SCALE", G.inp("Position"), scale=mm)
+    seedv = G.vmath("SCALE", (127.1, 311.7, 74.7), scale=G.inp("Seed"))
+    P = G.vmath("ADD", p0, seedv)
+
+    def zin(n):
+        return G.inp(n)
+
+    # ---- 場所の重み ----
+    G.section("場所")
+    cheek, nose, forehead, chin = zin("Zone Cheek"), zin("Zone Nose"), zin("Zone Forehead"), zin("Zone Chin")
+    eye, under, lips, ear, nail = zin("Zone Eye"), zin("Zone Under Eye"), zin("Zone Lips"), zin("Zone Ear"), zin("Zone Nail")
+    not_lips = G.inv(lips)
+
+    # ---- 色素(メラニン u と血 v)----
+    G.section("色素")
+    c_tone = G.centered(G.noise(P, 1 / 30.0, 2.0, 0.5))
+    c_mid = G.centered(G.noise(G.offset(P, (53.0, 17.0, 91.0)), 1 / 5.0, 3.0, 0.6))
+    mel = G.add(G.inp("Melanin"), G.mul(G.inp("Tone Variation"), G.add(G.mul(c_tone, 0.12), G.mul(c_mid, 0.06))))
+
+    # そばかす: 3.2 mm の升目に 1 つ、半径は乱数、頬と鼻に多い
+    warp = G.vmath("SCALE", G.vmath("SUBTRACT", G.noise(P, 1 / 1.2, 1.0, 0.5, out="Color"), (0.5, 0.5, 0.5)), scale=0.9)
+    vf = G.voronoi(G.offset(P, warp), 1 / 3.2)
+    fr1, fr2, fr3 = G.sep(vf.outputs["Color"])
+    cluster = G.smooth(G.noise(G.offset(P, (9.0, 81.0, 33.0)), 1 / 28.0, 1.0, 0.5), 0.35, 0.7)
+    zone_f = G.clamp01(G.sub(G.add(0.35, G.mul(cheek, 0.9), G.mul(nose, 0.9), G.mul(forehead, 0.3)),
+                             G.add(lips, G.mul(eye, 0.6), nail)))
+    dens = G.mul(G.inp("Freckles"), zone_f, G.madd(cluster, 0.65, 0.35))
+    present = G.smooth(fr1, dens, G.sub(dens, 0.08))
+    rad = G.mul(G.inp("Freckle Size"), G.madd(fr2, 0.2, 0.14))
+    freckle = G.mul(G.smooth(vf.outputs["Distance"], rad, G.mul(rad, 0.45)), present)
+    mel = G.add(mel, G.mul(freckle, G.madd(fr3, 0.07, 0.11)))
+
+    # しみ(年齢): 13 mm の升目、縁を雑音でゆがめる
+    warp2 = G.vmath("SCALE", G.vmath("SUBTRACT", G.noise(P, 1 / 2.2, 2.0, 0.6, out="Color"), (0.5, 0.5, 0.5)), scale=4.0)
+    vs = G.voronoi(G.offset(G.offset(P, warp2), (71.0, 13.0, 29.0)), 1 / 9.0)
+    s1, s2, s3 = G.sep(vs.outputs["Color"])
+    zone_s = G.clamp01(G.sub(G.add(0.45, G.mul(cheek, 0.6), G.mul(forehead, 0.4)), G.add(lips, nail)))
+    sdens = G.mul(G.inp("Age Spots"), zone_s, 0.75)
+    spresent = G.smooth(s1, sdens, G.sub(sdens, 0.1))
+    srad = G.madd(s2, 0.17, 0.07)
+    sedge = G.madd(G.noise(G.offset(P, (19.0, 3.0, 57.0)), 1 / 0.9, 2.0, 0.6), 0.12, -0.06)
+    spot = G.mul(G.smooth(G.add(vs.outputs["Distance"], sedge), srad, G.mul(srad, 0.4)), spresent)
+    mel = G.add(mel, G.mul(spot, G.madd(s3, 0.06, 0.07)))
+
+    # ほくろ: 38 mm の升目、小さく濃い
+    vm = G.voronoi(G.offset(P, (17.0, 59.0, 43.0)), 1 / 38.0)
+    m1, m2, m3 = G.sep(vm.outputs["Color"])
+    mdens = G.mul(G.inp("Moles"), 0.5)
+    mrad = G.madd(m2, 0.028, 0.013)
+    mole = G.mul(G.smooth(vm.outputs["Distance"], mrad, G.mul(mrad, 0.6)), G.smooth(m1, mdens, G.sub(mdens, 0.02)),
+                 G.inv(G.clamp01(G.add(lips, nail))))
+    mel = G.add(mel, G.mul(mole, 0.55))
+
+    # 場所ごとのメラニン: 目のまわりは濃く、唇と爪は減らす
+    mel = G.add(mel, G.mul(G.inp("Eye Area Dark"), eye, 0.25))
+    mel = G.mix(lips, mel, G.mul(mel, G.inp("Lip Melanin")))
+    mel = G.mix(nail, mel, G.mul(mel, 0.4))
+
+    # 血: まだら、場所の赤み、赤い点
+    blot = G.centered(G.noise(G.offset(P, (11.0, 47.0, 5.0)), 1 / 11.0, 2.0, 0.5))
+    fine = G.centered(G.noise(G.offset(P, (91.0, 3.0, 60.0)), 1 / 1.6, 2.0, 0.5))
+    flush_z = G.add(G.mul(cheek, 0.45), G.mul(nose, 0.40), G.mul(ear, 0.35), G.mul(chin, 0.20))
+    vr = G.voronoi(G.offset(P, (37.0, 91.0, 7.0)), 1 / 8.0)
+    r1, r2, _r3 = G.sep(vr.outputs["Color"])
+    rdens = G.mul(G.inp("Redness Spots"), 0.5)
+    rrad = G.madd(r2, 0.11, 0.06)
+    redspot = G.mul(G.smooth(vr.outputs["Distance"], rrad, G.mul(rrad, 0.2)), G.smooth(r1, rdens, G.sub(rdens, 0.05)),
+                    not_lips)
+    blood = G.add(G.inp("Blood"), G.mul(G.inp("Mottle"), G.add(G.mul(blot, 0.16), G.mul(fine, 0.08))),
+                  G.mul(G.inp("Flush"), flush_z), G.mul(redspot, 0.25), G.mul(under, G.inp("Under Eye"), 0.15), G.mul(eye, 0.05))
+    blood = G.mix(lips, blood, G.madd(G.inp("Lip Color"), 0.45, 0.55))     # 唇の血は 0.55〜1.0
+    blood = G.mix(G.mul(nail, 0.7), blood, 0.55)
+    thin = G.clamp01(G.add(G.mul(lips, G.clamp01(G.madd(G.inp("Lip Melanin"), -1.0, 1.0))), G.mul(ear, 0.25), G.mul(nail, 0.6)))
+
+    # 色の表を引く
+    G.section("色")
+    uv = G.comb(G.clamp01(mel), G.clamp01(blood), 0.0)
+    ta = G.node("ShaderNodeTexImage", image=lut, interpolation="Linear", extension="EXTEND")
+    tb = G.node("ShaderNodeTexImage", image=lut_thin, interpolation="Linear", extension="EXTEND")
+    G.put(ta.inputs["Vector"], uv)
+    G.put(tb.inputs["Vector"], uv)
+    col = G.mixc(thin, ta.outputs["Color"], tb.outputs["Color"])
+    # 唇: 血だけを増やすと藤色に寄る(ヘモグロビンは青を通す)。赤茶へ寄せる
+    col = G.mixc(G.mul(lips, G.inp("Lip Color"), 0.85), col, (1.0, 0.80, 0.72, 1.0), blend="MULTIPLY")
+    # 目の下の青み(薄い皮膚の下の静脈)
+    col = G.mixc(G.mul(under, G.inp("Under Eye"), 0.7), col, (0.80, 0.86, 1.0, 1.0), blend="MULTIPLY")
+    # 血管: 9 mm の升目の縁を青く(薄い肌で見える)
+    ve = G.voronoi(G.offset(G.offset(P, warp2), (5.0, 23.0, 67.0)), 1 / 9.0, feature="DISTANCE_TO_EDGE")
+    vmask = G.mul(G.smooth(ve.outputs["Distance"], 0.07, 0.0),
+                  G.smooth(G.noise(G.offset(P, (61.0, 2.0, 44.0)), 1 / 22.0, 1.0, 0.5), 0.45, 0.7), not_lips)
+    col = G.mixc(G.mul(vmask, G.inp("Veins"), 0.55), col, (0.78, 0.90, 0.98, 1.0), blend="MULTIPLY")
+    # 黄み
+    w = G.inp("Warmth")
+    tint = G.node("ShaderNodeCombineColor")
+    G.put(tint.inputs[0], G.madd(w, 0.03, 1.0))
+    G.put(tint.inputs[1], 1.0)
+    G.put(tint.inputs[2], G.madd(w, -0.10, 1.0))
+    col = G.mixc(1.0, col, tint.outputs[0], blend="MULTIPLY")
+    albedo = G.mixc(G.inp("Albedo Mix"), col, G.inp("Albedo Override"))
+
+    # ---- 凹凸(高さ mm)----
+    G.section("凹凸")
+    pore_zone = G.clamp01(G.sub(G.add(0.5, G.mul(nose, 0.7), G.mul(cheek, 0.4), G.mul(forehead, 0.25), G.mul(chin, 0.25)),
+                                G.add(lips, G.mul(eye, 0.8), nail)))
+    vp = G.voronoi(P, G.div(1.25, G.inp("Pore Size")))
+    pit = G.smooth(vp.outputs["Distance"], 0.26, 0.04)
+    pr, _pg, _pb = G.sep(vp.outputs["Color"])
+    pore = G.mul(pit, pore_zone, G.madd(pr, 0.65, 0.35))
+    h_pore = G.mul(pore, G.inp("Pores"), -0.09)
+
+    # きめ: 丘のでこぼこ(0.9 mm の雑音)、細かい粒(0.16 mm)、浅い皮溝(0.5 mm の升目の縁。雑音で途切れさせる)。
+    # 升目の縁を細い線のまま深く彫ると、照りの中で干上がった泥のひび割れに見えた(tmp/skin_c/t1/s3_cheek.png)
+    micro_zone = G.clamp01(G.sub(1.0, G.add(lips, nail, G.mul(eye, 0.3))))
+    hill = G.centered(G.noise(G.offset(P, (13.0, 29.0, 71.0)), 1 / 0.9, 3.0, 0.6))
+    grain = G.centered(G.noise(G.offset(P, (83.0, 5.0, 41.0)), 1 / 0.16, 2.0, 0.5))
+    e1 = G.voronoi(P, 1 / 0.5, feature="DISTANCE_TO_EDGE")
+    furrow = G.mul(G.smooth(e1.outputs["Distance"], 0.16, 0.0),
+                   G.smooth(G.noise(G.offset(P, (31.0, 7.0, 19.0)), 1 / 2.5, 2.0, 0.5), 0.3, 0.7))
+    h_micro = G.mul(G.add(G.mul(hill, 0.026), G.mul(grain, 0.006), G.mul(furrow, -0.02)), micro_zone,
+                    G.inp("Micro Relief"))
+
+    # 小じわ: 横に長い升目の縁(額、目の下)と、縦に長い升目の縁(頬、口のまわり)
+    warp3 = G.vmath("SCALE", G.vmath("SUBTRACT", G.noise(P, 1 / 6.0, 1.0, 0.5, out="Color"), (0.5, 0.5, 0.5)), scale=3.0)
+    pw = G.offset(P, warp3)
+    eh = G.voronoi(G.vmath("MULTIPLY", pw, (0.22, 0.22, 1.0)), 1 / 1.6, feature="DISTANCE_TO_EDGE")
+    ev = G.voronoi(G.vmath("MULTIPLY", pw, (1.0, 0.3, 0.25)), 1 / 1.8, feature="DISTANCE_TO_EDGE")
+    lines_h = G.smooth(eh.outputs["Distance"], 0.07, 0.0)
+    lines_v = G.smooth(ev.outputs["Distance"], 0.07, 0.0)
+    wz_h = G.clamp01(G.add(0.25, forehead, under, G.mul(eye, 0.6)))
+    wz_v = G.clamp01(G.add(0.15, G.mul(cheek, 0.6), G.mul(chin, 0.4)))
+    fine_w = G.mul(G.add(G.mul(lines_h, wz_h), G.mul(lines_v, wz_v)), not_lips)
+    h_fine = G.mul(fine_w, G.inp("Fine Wrinkles"), -0.07)
+
+    # 唇の縦の筋: 上下に長い雑音の谷
+    ln = G.centered(G.noise(G.vmath("MULTIPLY", P, (1.0, 1.0, 0.12)), 1 / 0.7, 2.0, 0.5))
+    lip_lines = G.smooth(G.math("ABSOLUTE", ln), 0.3, 0.0)
+    h_lip = G.mul(lip_lines, lips, G.inp("Lip Lines"), -0.06)
+
+    height = G.mul(G.add(h_pore, h_micro, h_fine, h_lip, G.mul(mole, m3, 0.12)), G.inp("Bump Strength"))
+    bump = G.node("ShaderNodeBump")
+    G.put(bump.inputs["Strength"], 1.0)
+    G.put(bump.inputs["Filter Width"], 1.0)                  # 1 画素の幅で傾きを測る(画素より細かい凹凸は遠くで弱まる)
+    G.put(bump.inputs["Distance"], G.div(0.001, G.inp("Scale")))
+    G.put(bump.inputs["Height"], height)
+    n_detail = bump.outputs["Normal"]
+    geo = G.node("ShaderNodeNewGeometry")
+    n_diff = G.vmath("NORMALIZE", G.mixv(G.inp("Diffuse Detail"), geo.outputs["Normal"], n_detail))
+    n_coat = G.vmath("NORMALIZE", G.mixv(0.5, geo.outputs["Normal"], n_detail))
+
+    # ---- 照り ----
+    G.section("照り")
+    cav = G.clamp01(G.add(G.mul(pore, 0.9), G.mul(furrow, micro_zone, 0.3), G.mul(fine_w, G.inp("Fine Wrinkles"), 0.3)))
+    rv = G.centered(G.noise(G.offset(P, (7.0, 77.0, 13.0)), 1 / 3.2, 2.0, 0.5))
+    rough = G.add(G.inp("Roughness"), G.mul(G.inp("Rough Variation"), rv, 0.07), G.mul(cav, 0.10))
+    rough = G.mix(G.mul(lips, 0.8), rough, 0.36)
+    rough = G.mix(nail, rough, 0.2)
+    oilz = G.clamp01(G.sub(G.add(0.65, G.mul(nose, 0.55), G.mul(forehead, 0.4), G.mul(chin, 0.25)), G.mul(eye, 0.2)))
+    ov = G.noise(G.offset(P, (3.0, 5.0, 8.0)), 1 / 7.0, 2.0, 0.5)
+    coat = G.mul(G.inp("Oil"), oilz, G.madd(cav, -0.6, 1.0), G.mix(G.inp("Rough Variation"), 1.0, G.madd(ov, 1.2, 0.4)))
+    coat = G.mx(coat, G.mul(lips, 0.22))
+    coat = G.clamp01(G.mx(coat, G.mul(nail, 0.8)))
+    spec = G.mul(G.inp("Specular"), G.madd(cav, -0.45, 1.0))
+
+    # ---- 材質 ----
+    G.section("材質")
+    fres = G.node("ShaderNodeFresnel")
+    G.put(fres.inputs["IOR"], 1.4)
+    G.put(fres.inputs["Normal"], n_diff)
+    keep = G.inv(G.mn(fres.outputs[0], 0.2))                 # 照りに回る分だけ拡散を減らす(上限 0.2)
+    base = G.vmath("SCALE", albedo, scale=G.mul(keep, G.madd(G.mul(pore, G.inp("Pores")), -0.10, 1.0)))   # 毛穴の底は少し暗い
+
+    a = G.node("ShaderNodeBsdfPrincipled", subsurface_method="RANDOM_WALK_SKIN")
+    a.label = "SkinC 拡散と散乱"
+    G.put(a.inputs["Base Color"], base)
+    G.put(a.inputs["Subsurface Weight"], 1.0)
+    G.put(a.inputs["Subsurface Radius"], G.inp("SSS Radius"))
+    G.put(a.inputs["Subsurface Scale"], G.div(G.mul(G.inp("SSS Scale"), 0.001), G.inp("Scale")))
+    G.put(a.inputs["Subsurface IOR"], 1.4)
+    G.put(a.inputs["Subsurface Anisotropy"], G.inp("SSS Anisotropy"))
+    G.put(a.inputs["Specular IOR Level"], 0.0)
+    G.put(a.inputs["Roughness"], 0.6)
+    G.put(a.inputs["Sheen Weight"], G.mul(G.inp("Fuzz"), G.inv(G.clamp01(G.add(lips, nail)))))
+    G.put(a.inputs["Sheen Roughness"], 0.5)
+    G.put(a.inputs["Sheen Tint"], (1.0, 0.95, 0.9, 1.0))
+    G.put(a.inputs["Normal"], n_diff)
+
+    b = G.node("ShaderNodeBsdfPrincipled")
+    b.label = "SkinC 照り"
+    G.put(b.inputs["Base Color"], (0.0, 0.0, 0.0, 1.0))
+    G.put(b.inputs["IOR"], 1.4)
+    G.put(b.inputs["Specular IOR Level"], spec)
+    G.put(b.inputs["Roughness"], rough)
+    G.put(b.inputs["Coat Weight"], coat)
+    G.put(b.inputs["Coat Roughness"], G.inp("Oil Roughness"))
+    G.put(b.inputs["Coat IOR"], 1.45)
+    G.put(b.inputs["Normal"], n_detail)
+    G.put(b.inputs["Coat Normal"], n_coat)
+
+    add = G.node("ShaderNodeAddShader")
+    g.links.new(a.outputs[0], add.inputs[0])
+    g.links.new(b.outputs[0], add.inputs[1])
+    dark = G.node("ShaderNodeBsdfDiffuse")
+    G.put(dark.inputs["Color"], (0.03, 0.012, 0.01, 1.0))
+    mixs = G.node("ShaderNodeMixShader")
+    G.put(mixs.inputs[0], G.mul(geo.outputs["Backfacing"], G.inp("Backface Dark")))
+    g.links.new(add.outputs[0], mixs.inputs[1])
+    g.links.new(dark.outputs[0], mixs.inputs[2])
+
+    out = G.node("NodeGroupOutput")
+    g.links.new(mixs.outputs[0], out.inputs["BSDF"])
+    G.put(out.inputs["Height"], height)
+    G.put(out.inputs["Albedo"], albedo)
+    G.put(out.inputs["Roughness"], rough)
+    G.put(out.inputs["Normal"], n_detail)
+    G.arrange()
+
+    if old is not None and old != g:                          # 古い版を使っている材質を新しい版へ
+        old.user_remap(g)
+        bpy.data.node_groups.remove(old)
+        g.name = name
+    return g
+
+
+def ensure_group():
+    g = bpy.data.node_groups.get(GROUP)
+    if g is None or g.get("skin_c_version") != VERSION:
+        g = build_group()
+    return g

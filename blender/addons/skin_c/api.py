@@ -1,0 +1,209 @@
+"""SkinC を台本から使う入口。
+
+    from skin_c import api
+    mat = api.apply(obj, age=45, tone=0.4)              # 年齢と肌の色から肌を付ける
+    api.update(obj, age=70)                             # 上の段のつまみを変える
+    api.set_inputs(obj, {"Pores": 1.5})                 # 下の段(節点グループの入力)を直に変える
+    api.remove(obj)                                     # 元の材質に戻す
+"""
+import json
+
+import bpy
+
+from . import nodes, params, zones
+
+MAT_PREFIX = "SkinC "
+NODE = "SkinC"
+PROP = "skin_c"            # 材質の独自の欄(上の段の値と、個別に直した入力を JSON で持つ)
+PREV = "skin_c_prev"       # 物体の独自の欄(元の材質の名前)
+
+
+def write_rest(obj):
+    """変形の前の位置(形のキーを混ぜた後、モディファイアの前。物体の座標)を頂点の属性 skc_rest に書く。"""
+    import numpy as np
+    me = obj.data
+    n = len(me.vertices)
+    co = np.zeros(n * 3, np.float32)
+    shown = [(m, m.show_viewport) for m in obj.modifiers]
+    try:
+        for m, _ in shown:
+            m.show_viewport = False
+        ev = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        if len(ev.data.vertices) == n:
+            ev.data.vertices.foreach_get("co", co)
+        else:
+            me.vertices.foreach_get("co", co)
+    finally:
+        for m, v in shown:
+            m.show_viewport = v
+    a = me.attributes.get(params.REST_ATTR)
+    if a is not None and (a.domain != "POINT" or a.data_type != "FLOAT_VECTOR"):
+        me.attributes.remove(a)
+        a = None
+    if a is None:
+        a = me.attributes.new(params.REST_ATTR, "FLOAT_VECTOR", "POINT")
+    a.data.foreach_set("vector", co)
+    return n
+
+
+def _unit(obj):
+    """物体の座標 1 が何メートルか(場面の単位の倍率と物体の拡大)。"""
+    sc = bpy.context.scene
+    u = sc.unit_settings.scale_length if sc and sc.unit_settings.system != "NONE" else 1.0
+    s = sum(abs(x) for x in obj.scale) / 3.0
+    return max(u * s, 1e-6)
+
+
+def skin_material(obj):
+    """物体に付いている SkinC の材質(無ければ None)。"""
+    for m in obj.data.materials:
+        if m is not None and m.get(PROP) is not None:
+            return m
+    return None
+
+
+def group_node(mat):
+    return mat.node_tree.nodes.get(NODE)
+
+
+def _build_material(name):
+    mat = bpy.data.materials.new(name)
+    if mat.node_tree is None:
+        mat.use_nodes = True
+    nt = mat.node_tree
+    for n in list(nt.nodes):
+        nt.nodes.remove(n)
+    gn = nt.nodes.new("ShaderNodeGroup")
+    gn.name = gn.label = NODE
+    gn.node_tree = nodes.ensure_group()
+    gn.width = 260
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (360, 0)
+    nt.links.new(gn.outputs["BSDF"], out.inputs["Surface"])
+    for i, zone in enumerate(params.ZONES):
+        a = nt.nodes.new("ShaderNodeAttribute")
+        a.attribute_type = "GEOMETRY"
+        a.attribute_name = params.ZONE_ATTR[zone]
+        a.name = a.label = params.ZONE_ATTR[zone]
+        a.location = (-320, -40 * i)
+        a.hide = True
+        nt.links.new(a.outputs["Factor"], gn.inputs[zone])
+    rest = nt.nodes.new("ShaderNodeAttribute")
+    rest.attribute_type = "GEOMETRY"
+    rest.attribute_name = params.REST_ATTR
+    rest.name = rest.label = params.REST_ATTR
+    rest.location = (-320, 60)
+    rest.hide = True
+    nt.links.new(rest.outputs["Vector"], gn.inputs["Position"])
+    mat.displacement_method = "BUMP"
+    return mat
+
+
+def set_inputs(obj_or_mat, values):
+    """節点グループの入力に値を入れる(場所の重みなど、つないである入力は飛ばす)。"""
+    mat = obj_or_mat if isinstance(obj_or_mat, bpy.types.Material) else skin_material(obj_or_mat)
+    gn = group_node(mat)
+    for k, v in values.items():
+        s = gn.inputs.get(k)
+        if s is None or s.is_linked:
+            continue
+        if isinstance(v, (tuple, list)):
+            for i in range(min(len(v), len(s.default_value))):
+                s.default_value[i] = v[i]
+        else:
+            s.default_value = float(v)
+
+
+def get_state(mat):
+    return json.loads(mat.get(PROP) or "{}")
+
+
+_SETUP = ("Scale", "Seed")
+
+
+def _hand_edits(mat):
+    """画面や節点の編集で人が直に変えた入力(前に入れた値と今の値が違うもの)。"""
+    last = get_state(mat).get("applied") or {}
+    gn = group_node(mat)
+    out = {}
+    for k, v in last.items():
+        s = gn.inputs.get(k)
+        if s is None or s.is_linked or k in _SETUP:
+            continue
+        if abs(float(s.default_value) - v) > 1e-5:
+            out[k] = float(s.default_value)
+    return out
+
+
+def _apply_state(obj, mat, master, overrides):
+    vals = params.derive(master)
+    vals.update(overrides)
+    vals["Scale"] = _unit(obj)
+    set_inputs(mat, vals)
+    applied = {k: round(float(v), 6) for k, v in vals.items() if isinstance(v, (int, float))}
+    mat[PROP] = json.dumps({"master": master, "overrides": overrides, "applied": applied})
+    return vals
+
+
+def apply(obj, preset=None, slots=None, make_zones=True, overrides=None, **master):
+    """obj に SkinC の肌を付ける。返り値は材質。
+
+    preset は params.PRESETS の名前。master は上の段のつまみ(age、tone、sex、blood、oil、freckles ...)。
+    slots は差し替える材質の欄の番号(既定は 0 番だけ)。overrides は節点グループの入力を直に決める辞書。
+    """
+    if obj.type != "MESH":
+        raise TypeError("メッシュの物体を選んでください")
+    m = dict(params.MASTER)
+    if preset:
+        m.update(params.PRESETS[preset][1])
+    m.update(master)
+    mat = skin_material(obj)
+    if mat is None:
+        mat = _build_material(MAT_PREFIX + obj.name)
+        me = obj.data
+        if not me.materials:
+            me.materials.append(mat)
+        else:
+            slots = [0] if slots is None else list(slots)
+            obj[PREV] = json.dumps({str(i): (me.materials[i].name if me.materials[i] else "") for i in slots})
+            for i in slots:
+                me.materials[i] = mat
+    else:
+        gn = group_node(mat)
+        gn.node_tree = nodes.ensure_group()
+    if make_zones:
+        zones.ensure(obj)
+    write_rest(obj)
+    ov = {**get_state(mat).get("overrides", {}), **_hand_edits(mat)}
+    ov.update(overrides or {})
+    _apply_state(obj, mat, m, ov)
+    return mat
+
+
+def update(obj, overrides=None, reset=False, **master):
+    """付いている肌の、上の段のつまみ(と個別の直し)を変える。
+
+    人が画面で直に変えた入力は、上の段を動かしても保つ(reset=True で捨てて、年齢と肌の色から決めた値に戻す)。
+    """
+    mat = skin_material(obj)
+    if mat is None:
+        raise ValueError("SkinC の肌が付いていません(先に apply)")
+    st = get_state(mat)
+    m = {**params.MASTER, **st.get("master", {}), **master}
+    ov = {} if reset else {**st.get("overrides", {}), **_hand_edits(mat)}
+    ov.update(overrides or {})
+    return _apply_state(obj, mat, m, ov)
+
+
+def remove(obj):
+    """元の材質に戻す(元が無ければ欄を空にする)。"""
+    mat = skin_material(obj)
+    prev = json.loads(obj.get(PREV) or "{}")
+    me = obj.data
+    for i in range(len(me.materials)):
+        if me.materials[i] is not None and me.materials[i] == mat:
+            me.materials[i] = bpy.data.materials.get(prev.get(str(i), "")) if prev.get(str(i)) else None
+    if PREV in obj:
+        del obj[PREV]
+    if mat is not None and mat.users == 0:
+        bpy.data.materials.remove(mat)

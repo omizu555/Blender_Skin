@@ -1,0 +1,107 @@
+"""skin_c の色の計算と規則のテスト(Blender の外。Blender 同梱の python で動かす。numpy が要る)。"""
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "blender" / "addons" / "skin_c"))
+
+import numpy as np  # noqa: E402
+
+import biophys  # noqa: E402
+import params  # noqa: E402
+
+
+def lab(rgb):
+    xyz = np.asarray(rgb) @ np.linalg.inv(biophys._XYZ2RGB).T
+    wn = np.array([0.95047, 1.0, 1.08883])
+    f = np.where(xyz / wn > 0.008856, np.cbrt(xyz / wn), 7.787 * xyz / wn + 16 / 116)
+    return np.array([116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])])
+
+
+class TestBiophys(unittest.TestCase):
+    def test_white_point_is_d65(self):
+        x, y = biophys.white_point()
+        self.assertAlmostEqual(x, 0.3127, delta=0.002)
+        self.assertAlmostEqual(y, 0.3290, delta=0.002)
+
+    def test_white_reflector_is_white(self):
+        rgb = biophys.to_linear_srgb(np.ones(len(biophys.WL)))
+        np.testing.assert_allclose(rgb, 1.0, atol=0.01)
+
+    def test_more_melanin_is_darker(self):
+        us = np.linspace(0.3, 0.95, 8)
+        y = [lab(biophys.albedo(u, 0.42))[0] for u in us]
+        self.assertTrue(all(a > b for a, b in zip(y, y[1:])), y)
+
+    def test_more_blood_is_redder(self):
+        a = [lab(biophys.albedo(0.45, v))[1] for v in (0.3, 0.45, 0.6, 0.75)]
+        self.assertTrue(all(p < q for p, q in zip(a, a[1:])), a)
+
+    def test_tones_match_measured_skin(self):
+        """頬の測定値(Xiao ほか 2017 など)の幅に入る: 明るい肌 L* 60〜72、a* 8〜15、b* 12〜21。"""
+        for tone in (0.0, 0.15, 0.3):
+            L, a, b = lab(biophys.albedo(params.melanin_u(tone), 0.42))
+            self.assertTrue(58 <= L <= 74, (tone, L))
+            self.assertTrue(8 <= a <= 15, (tone, a))
+            self.assertTrue(12 <= b <= 21, (tone, b))
+        L, a, b = lab(biophys.albedo(params.melanin_u(0.75), 0.42))
+        self.assertTrue(36 <= L <= 48, L)
+        self.assertTrue(a > 6 and b > 9, (a, b))
+
+    def test_thin_skin_is_redder(self):
+        thick = lab(biophys.albedo(0.4, 0.85))
+        thin = lab(biophys.albedo(0.4, 0.85, epidermis_mm=biophys.THIN_MM))
+        self.assertGreater(thin[1], thick[1] + 3)
+
+    def test_lut_shape_and_range(self):
+        lut = biophys.build_lut(16)
+        self.assertEqual(lut.shape, (16, 16, 3))
+        self.assertTrue(0.0 < lut.min() and lut.max() < 1.0)
+
+
+class TestParams(unittest.TestCase):
+    def test_derive_keys_and_ranges(self):
+        spec = {i[0]: i for i in params.INPUTS}
+        for age in (0, 8, 17, 25, 45, 60, 75, 100):
+            for tone in (0.0, 0.3, 0.6, 1.0):
+                for sex in (0.0, 1.0):
+                    out = params.derive(age=age, tone=tone, sex=sex, sun=1.0, blemish=1.0, freckles=1.0, oil=1.0)
+                    for k, v in out.items():
+                        self.assertIn(k, spec)
+                        _n, kind, _d, lo, hi = spec[k][:5]
+                        if kind == "F":
+                            self.assertTrue(lo - 1e-6 <= v <= hi + 1e-6, (age, tone, sex, k, v))
+
+    def test_age_trends(self):
+        y, o = params.derive(age=22, tone=0.2), params.derive(age=75, tone=0.2)
+        for k in ("Fine Wrinkles", "Wrinkles", "Age Spots", "Micro Relief", "Pore Size", "Roughness", "Veins"):
+            self.assertGreater(o[k], y[k], k)
+        for k in ("Lip Color", "Oil", "Blood"):
+            self.assertLess(o[k], y[k], k)
+
+    def test_child_is_smooth(self):
+        c, a = params.derive(age=7, tone=0.2), params.derive(age=30, tone=0.2)
+        self.assertLess(c["Pores"], 0.4 * a["Pores"])
+        self.assertEqual(c["Wrinkles"], 0.0)
+        self.assertGreater(c["Flush"], a["Flush"])
+
+    def test_dark_skin_trends(self):
+        light, dark = params.derive(age=60, tone=0.1, freckles=0.8), params.derive(age=60, tone=0.85, freckles=0.8)
+        self.assertGreater(dark["Melanin"], light["Melanin"] + 0.3)
+        self.assertLess(dark["Wrinkles"], light["Wrinkles"])          # 濃い肌はしわが遅い
+        self.assertLess(dark["Freckles"], light["Freckles"])
+        self.assertGreater(dark["Lip Melanin"], light["Lip Melanin"])
+
+    def test_zone_attr_names(self):
+        self.assertEqual(params.ZONE_ATTR["Zone Under Eye"], "skc_under_eye")
+        self.assertEqual(len(params.ZONES), 9)
+
+    def test_presets_use_known_keys(self):
+        for name, (_label, vals) in params.PRESETS.items():
+            for k in vals:
+                self.assertIn(k, params.MASTER, (name, k))
+
+
+if __name__ == "__main__":
+    unittest.main()

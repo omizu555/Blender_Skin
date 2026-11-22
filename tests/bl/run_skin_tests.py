@@ -1,0 +1,216 @@
+"""skin_c(肌の材質の拡張機能)の Blender の中のテスト(2026-11-22)。
+
+実行: "C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe" -b --factory-startup --python-exit-code 1 -P tests/bl/run_skin_tests.py
+
+確かめること: 拡張機能の登録と解除、どのメッシュにも肌が付くこと、節点グループの入力が params.INPUTS とそろうこと、
+変形の前の位置と場所の重みの属性、上の段のつまみで値が動くこと、手で直した入力が保たれること、元の材質に戻せること、
+色の表の絵が保存して開き直しても残ること、Cycles で描けること(肌の色が色白と色黒で分かれる)。
+"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import bpy
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "blender" / "addons"))
+
+import skin_c  # noqa: E402
+from skin_c import api, nodes, params, zones  # noqa: E402
+
+
+def reset():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def make_sphere(name="Ball", radius=0.1):
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=radius, segments=48, ring_count=24)
+    ob = bpy.context.object
+    ob.name = name
+    bpy.ops.object.shade_smooth()
+    return ob
+
+
+def render_mean(ob, size=48):
+    """ob を正面から描いた絵の、中央の画素の平均の色(線形)。"""
+    sc = bpy.context.scene
+    cam = bpy.data.objects.new("Cam", bpy.data.cameras.new("Cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    cam.location = (0.0, -1.0, 0.0)
+    cam.rotation_euler = (np.pi / 2, 0.0, 0.0)
+    cam.data.lens = 200.0
+    light = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))
+    light.data.energy = 3.0
+    light.rotation_euler = (np.pi / 2.6, 0.0, 0.3)
+    sc.collection.objects.link(light)
+    sc.render.engine = "CYCLES"
+    sc.cycles.device = "CPU"
+    sc.cycles.samples = 16
+    sc.cycles.use_denoising = False
+    sc.render.resolution_x = sc.render.resolution_y = size
+    sc.render.resolution_percentage = 100
+    sc.view_settings.view_transform = "Raw"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    path = str(Path(tempfile.gettempdir()) / "skin_c_test.exr")
+    sc.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    im = bpy.data.images.load(path)
+    px = np.zeros(size * size * 4, np.float32)
+    im.pixels.foreach_get(px)
+    px = px.reshape(size, size, 4)
+    c = size // 2
+    out = px[c - 6:c + 6, c - 6:c + 6, :3].mean((0, 1))
+    bpy.data.images.remove(im)
+    bpy.data.objects.remove(cam)
+    bpy.data.objects.remove(light)
+    return out
+
+
+class TestRegister(unittest.TestCase):
+    def test_register_unregister(self):
+        reset()
+        skin_c.register()
+        try:
+            self.assertTrue(hasattr(bpy.types.Object, "skin_c"))
+            ob = make_sphere()
+            bpy.ops.skin_c.apply()
+            self.assertIsNotNone(api.skin_material(ob))
+            ob.skin_c.age = 70.0                                # 画面のつまみで材質の値が動く
+            gn = api.group_node(api.skin_material(ob))
+            self.assertGreater(gn.inputs["Wrinkles"].default_value, 0.3)
+            ob.skin_c.preset = "young_dark"
+            self.assertGreater(gn.inputs["Melanin"].default_value, 0.75)
+            bpy.ops.skin_c.remove()
+            self.assertIsNone(api.skin_material(ob))
+        finally:
+            skin_c.unregister()
+        self.assertFalse(hasattr(bpy.types.Object, "skin_c"))
+
+
+class TestApply(unittest.TestCase):
+    def setUp(self):
+        reset()
+        self.ob = make_sphere()
+
+    def test_group_interface_matches_params(self):
+        api.apply(self.ob, age=30, tone=0.3)
+        g = bpy.data.node_groups[nodes.GROUP]
+        ins = [s.name for s in g.interface.items_tree if s.item_type == "SOCKET" and s.in_out == "INPUT"]
+        self.assertEqual(ins, params.INPUT_NAMES)
+        outs = [s.name for s in g.interface.items_tree if s.item_type == "SOCKET" and s.in_out == "OUTPUT"]
+        self.assertEqual(outs, ["BSDF", "Height", "Albedo", "Roughness", "Normal"])
+        self.assertEqual(g.get("skin_c_version"), nodes.VERSION)
+
+    def test_attributes_and_links(self):
+        mat = api.apply(self.ob, age=30, tone=0.3)
+        me = self.ob.data
+        rest = me.attributes.get(params.REST_ATTR)
+        self.assertIsNotNone(rest)
+        co = np.zeros(len(me.vertices) * 3, np.float32)
+        rest.data.foreach_get("vector", co)
+        self.assertAlmostEqual(float(np.abs(co).max()), 0.1, delta=0.002)       # 半径 0.1 の球
+        gn = api.group_node(mat)
+        self.assertTrue(gn.inputs["Position"].is_linked)
+        for z in params.ZONES:
+            self.assertTrue(gn.inputs[z].is_linked, z)
+        self.assertAlmostEqual(gn.inputs["Scale"].default_value, 1.0, places=5)
+
+    def test_master_changes_values(self):
+        mat = api.apply(self.ob, age=20, tone=0.1)
+        gn = api.group_node(mat)
+        young = {k: gn.inputs[k].default_value for k in ("Melanin", "Wrinkles", "Age Spots", "Lip Color")}
+        api.update(self.ob, age=75, tone=0.8)
+        self.assertGreater(gn.inputs["Melanin"].default_value, young["Melanin"] + 0.3)
+        self.assertGreater(gn.inputs["Wrinkles"].default_value, young["Wrinkles"])
+        self.assertGreater(gn.inputs["Age Spots"].default_value, young["Age Spots"])
+        self.assertLess(gn.inputs["Lip Color"].default_value, young["Lip Color"])
+        self.assertEqual(api.get_state(mat)["master"]["age"], 75)
+
+    def test_hand_edit_is_kept(self):
+        mat = api.apply(self.ob, age=30, tone=0.3)
+        gn = api.group_node(mat)
+        gn.inputs["Pores"].default_value = 2.5                  # 画面で直に変えた値
+        api.update(self.ob, age=60)
+        self.assertAlmostEqual(gn.inputs["Pores"].default_value, 2.5, places=5)
+        self.assertIn("Pores", api.get_state(mat)["overrides"])
+        api.update(self.ob, reset=True)
+        self.assertNotAlmostEqual(gn.inputs["Pores"].default_value, 2.5, places=3)
+
+    def test_apply_twice_and_remove(self):
+        old = bpy.data.materials.new("Old")
+        self.ob.data.materials.append(old)
+        m1 = api.apply(self.ob, age=30, tone=0.3)
+        m2 = api.apply(self.ob, age=50, tone=0.5)
+        self.assertEqual(m1, m2)
+        self.assertEqual(self.ob.data.materials[0], m1)
+        api.remove(self.ob)
+        self.assertEqual(self.ob.data.materials[0], old)
+
+    def test_preset_and_overrides(self):
+        mat = api.apply(self.ob, preset="old_dark", overrides={"Freckles": 0.9})
+        gn = api.group_node(mat)
+        self.assertAlmostEqual(gn.inputs["Freckles"].default_value, 0.9, places=5)
+        self.assertGreater(gn.inputs["Melanin"].default_value, 0.8)
+
+    def test_zone_nodes_read_vertex_groups(self):
+        mat = api.apply(self.ob, age=30, tone=0.3)
+        names = {n.attribute_name for n in mat.node_tree.nodes if n.bl_idname == "ShaderNodeAttribute"}
+        self.assertEqual(names, set(params.ZONE_ATTR.values()) | {params.REST_ATTR})
+        self.assertEqual(zones.ensure(self.ob), {})             # 球には自動で作らない
+        self.ob.vertex_groups.new(name="skc_cheek").add([0, 1, 2], 0.7, "REPLACE")
+        self.assertEqual(zones.ensure(self.ob), {"skc_cheek": -1})
+
+    def test_hm08_zones(self):
+        blend = ROOT / "tmp" / "skin_c" / "bench" / "s3" / "scene.blend"
+        if not blend.exists():
+            self.skipTest("確かめ用の頭(tmp/skin_c/bench)が無い")
+        bpy.ops.wm.open_mainfile(filepath=str(blend))
+        body = bpy.data.objects["FaceCHuman"]
+        self.assertTrue(zones.is_hm08(body))
+        api.apply(body, age=45, tone=0.12)
+        got = zones.ensure(body, force=True)
+        self.assertEqual(set(got), set(params.ZONE_ATTR.values()))
+        for name, n in got.items():
+            self.assertGreater(n, 20, name)
+        self.assertEqual(got["skc_lips"], 418)                  # MPFB の lips グループの頂点の数
+        self.assertEqual(got["skc_cheek"] % 2, 0)               # 左右対称
+
+    def test_lut_survives_save_and_load(self):
+        api.apply(self.ob, age=30, tone=0.3)
+        path = str(Path(tempfile.gettempdir()) / "skin_c_test.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+        bpy.ops.wm.open_mainfile(filepath=path)
+        for name in (nodes.LUT, nodes.LUT_THIN):
+            im = bpy.data.images[name]
+            px = np.zeros(im.size[0] * im.size[1] * 4, np.float32)
+            im.pixels.foreach_get(px)
+            rgb = px.reshape(-1, 4)[:, :3]
+            self.assertGreater(float(rgb.min()), 0.01, name)   # 黒に戻っていない
+            self.assertLess(float(rgb.max()), 0.95, name)
+
+
+class TestRender(unittest.TestCase):
+    def test_light_and_dark_skin_render(self):
+        cols = {}
+        for tone in (0.1, 0.85):
+            reset()
+            ob = make_sphere()
+            api.apply(ob, age=30, tone=tone)
+            cols[tone] = render_mean(ob)
+        light, dark = cols[0.1], cols[0.85]
+        self.assertTrue(np.all(light > 0.05), light)             # 黒ではない(色の表が読めている)
+        self.assertGreater(light[1], 2.0 * dark[1])               # 色白は色黒よりずっと明るい
+        self.assertGreater(light[0], light[1])                    # 赤 > 緑 > 青(肌の色)
+        self.assertGreater(light[1], light[2])
+        self.assertGreater(dark[0], dark[2])
+
+
+def main():
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    sys.exit(0 if result.wasSuccessful() else 1)
+
+
+main()
