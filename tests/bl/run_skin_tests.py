@@ -83,6 +83,9 @@ class TestRegister(unittest.TestCase):
             self.assertGreater(gn.inputs["Wrinkles"].default_value, 0.3)
             ob.skin_c.preset = "young_dark"
             self.assertGreater(gn.inputs["Melanin"].default_value, 0.75)
+            ob.skin_c.fuzz = False                              # うぶ毛の入り切り(球には生えないが、落ちない)
+            ob.skin_c.fuzz = True
+            self.assertIsNotNone(api.skin_material(ob))
             bpy.ops.skin_c.remove()
             self.assertIsNone(api.skin_material(ob))
         finally:

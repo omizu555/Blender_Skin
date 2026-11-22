@@ -2,7 +2,7 @@
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty
 
-from . import api, params, zones
+from . import api, fuzz, params, zones
 
 _lock = [False]
 
@@ -17,6 +17,19 @@ def _on_change(self, context):
     obj = self.id_data
     if obj is not None and obj.type == "MESH" and api.skin_material(obj) is not None:
         api.update(obj, **_master_of(self))
+
+
+def _on_fuzz(self, context):
+    """うぶ毛の入り切り。肌が付いていれば、その場で生やすか消す。"""
+    if _lock[0]:
+        return
+    obj = self.id_data
+    if obj is None or obj.type != "MESH" or api.skin_material(obj) is None:
+        return
+    if self.fuzz:
+        api.apply(obj, hair=True, **_master_of(self))
+    else:
+        fuzz.remove(obj)
 
 
 def _on_preset(self, context):
@@ -55,6 +68,9 @@ class SkinCSettings(bpy.types.PropertyGroup):
     blemish: _fprop("blemish", description="赤い点、肌あれ")
     smooth: _fprop("smooth", description="化粧や加工でならした肌(毛穴、むら、小じわを弱める)")
     seed: _fprop("seed", description="模様の位置をずらす")
+    fuzz: BoolProperty(name="うぶ毛", default=True, update=_on_fuzz,
+                       description="顔の細く短い毛を、毛のカーブの物体として生やす(MakeHuman / MPFB の素体は自動。"
+                                   "ほかの体は、頂点の属性 skc_fuzz に生える密度を書く)。輪郭の光り方が自然になる")
     show_detail: BoolProperty(name="細かい設定", default=False)
 
 
@@ -76,7 +92,7 @@ class SKINC_OT_apply(bpy.types.Operator):
     def execute(self, context):
         obj = _target(context)
         slot = obj.active_material_index if obj.data.materials else 0
-        api.apply(obj, slots=[slot], **_master_of(obj.skin_c))
+        api.apply(obj, slots=[slot], hair=obj.skin_c.fuzz, **_master_of(obj.skin_c))
         n = len(zones.ensure(obj))
         self.report({"INFO"}, f"肌を付けました(場所の重み {n} 個{'' if n else '。この形は自動で作れません'})")
         return {"FINISHED"}
@@ -158,6 +174,7 @@ class SKINC_PT_main(bpy.types.Panel):
         for k in ("freckles", "moles", "sun", "blemish", "smooth"):
             col.prop(s, k)
         lay.prop(s, "seed")
+        lay.prop(s, "fuzz")
         row = lay.row()
         row.scale_y = 1.4
         row.operator("skin_c.apply", text="肌を付け直す" if mat else "肌を付ける", icon="MATERIAL")
@@ -166,6 +183,11 @@ class SKINC_PT_main(bpy.types.Panel):
         row = lay.row(align=True)
         row.operator("skin_c.zones", icon="GROUP_VERTEX")
         row.operator("skin_c.remove", text="", icon="X")
+        if not zones.is_hm08(obj) and not any(obj.vertex_groups.get(n) for n in zones.ATTRS):
+            col = lay.column(align=True)
+            col.label(text="場所の重みがありません", icon="INFO")
+            col.label(text="頂点グループ skc_cheek などを塗ると、")
+            col.label(text="頬の赤みや額の照りの差が出ます")
         lay.prop(s, "show_detail", icon="TRIA_DOWN" if s.show_detail else "TRIA_RIGHT", emboss=False)
         if not s.show_detail:
             return
