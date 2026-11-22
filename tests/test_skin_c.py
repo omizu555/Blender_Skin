@@ -93,6 +93,15 @@ class TestParams(unittest.TestCase):
         self.assertLess(dark["Freckles"], light["Freckles"])
         self.assertGreater(dark["Lip Melanin"], light["Lip Melanin"])
 
+    def test_lips_and_edge_specular_rules(self):
+        woman, man = params.derive(age=30, tone=0.2, sex=0.0), params.derive(age=30, tone=0.2, sex=1.0)
+        self.assertLess(man["Lip Color"], woman["Lip Color"])            # 男性の唇は赤みが少ない
+        light, dark = params.derive(age=30, tone=0.1), params.derive(age=30, tone=0.85)
+        self.assertGreater(light["Lip Melanin"], 0.85)                   # 唇は肌のメラニンをほぼ保つ(桃色に抜けない)
+        self.assertLess(dark["Lip Thin"], light["Lip Thin"])
+        self.assertAlmostEqual(light["Edge Specular"], 1.0)
+        self.assertLess(dark["Edge Specular"], 0.5)                      # 濃い肌は斜めの面の広い照りを下げる
+
     def test_zone_attr_names(self):
         self.assertEqual(params.ZONE_ATTR["Zone Under Eye"], "skc_under_eye")
         self.assertEqual(len(params.ZONES), 9)

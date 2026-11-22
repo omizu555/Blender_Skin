@@ -178,6 +178,9 @@ class TestApply(unittest.TestCase):
         self.assertEqual(got["skc_lips"], 418)                  # MPFB の lips グループの頂点の数
         self.assertEqual(got["skc_cheek"] % 2, 0)               # 左右対称
         me = body.data
+        gi = body.vertex_groups["skc_lips"].index               # 唇は縁からの輪で段がつく(縁 0.5、内へ 0.75、0.9、1)
+        steps = sorted({round(g.weight, 2) for v in me.vertices for g in v.groups if g.group == gi})
+        self.assertEqual(steps, [0.5, 0.75, 0.9, 1.0])
         n = len(me.vertices)
         vals = {}
         for name in zones.WRINKLE_ATTRS:                        # しわの向きの属性

@@ -67,6 +67,27 @@ def _group(obj, names):
     return w
 
 
+LIP_GRADES = (0.5, 0.75, 0.9)
+
+
+def ring_grade(w, edges, grades=LIP_GRADES):
+    """0 か 1 の重み w に、縁からの輪の数(辺の数の距離)で段をつける。縁の頂点 0.5、1 つ内 0.75、2 つ内 0.9、その内 1。
+    唇は MPFB の頂点グループが 0 か 1 で、そのまま使うと色が縁の外の面へ 2〜3 mm にじむ。縁を 0.5 にして、材質の側で
+    0.5 のまわりの狭い幅で切り替える(nodes.py)。内側ほど 1 に近いので、唇の内側の色の差にも使う。"""
+    inside = np.asarray(w) > 0.5
+    a, b = np.asarray(edges)[:, 0], np.asarray(edges)[:, 1]
+    ring = np.full(len(inside), len(grades), np.int32)
+    cross = inside[a] != inside[b]
+    ring[a[cross & inside[a]]] = 0
+    ring[b[cross & inside[b]]] = 0
+    for k in range(1, len(grades)):
+        for s, t in ((a, b), (b, a)):
+            m = (ring[s] == k - 1) & inside[t] & (ring[t] > k)
+            ring[t[m]] = k
+    table = np.append(np.asarray(grades, np.float32), np.float32(1.0))
+    return np.where(inside, table[ring], 0.0).astype(np.float32)
+
+
 def _write(obj, name, w):
     """重み w(頂点ごと)を頂点グループ name に書く(作り直す)。8 ビットに丸めて、同じ値の頂点をまとめて入れる。"""
     me = obj.data
@@ -217,9 +238,15 @@ def ensure(obj, force=False):
             w = np.maximum(w, k * _blob(co, c2, r2, b["y"]))
         _write(obj, name, w)
         out[name] = int((w > 0.05).sum())
+    me = obj.data
+    edges = np.zeros(len(me.edges) * 2, np.int32)
+    me.edges.foreach_get("vertices", edges)
+    edges = edges.reshape(-1, 2)
     lips = _group(obj, ("lips",))
     if lips is None:
         lips = _smooth(_blob(co, _LIPS["c"], _LIPS["r"], _LIPS["y"]) * 1.6 - 0.3)
+    else:
+        lips = ring_grade(lips, edges)
     ears = _group(obj, ("ears",))
     if ears is None:
         ears = ((np.abs(co[:, 0]) > 0.071) & (co[:, 2] > 1.50) & (co[:, 2] < 1.56) & (co[:, 1] < -0.015)
@@ -230,10 +257,7 @@ def ensure(obj, force=False):
     for name, w in (("skc_lips", lips), ("skc_ear", ears), ("skc_nail", nails)):
         _write(obj, name, w)
         out[name] = int((w > 0.05).sum())
-    me = obj.data
-    edges = np.zeros(len(me.edges) * 2, np.int32)
-    me.edges.foreach_get("vertices", edges)
-    for name, vals in zip(WRINKLE_ATTRS, wrinkle_fields(co, edges.reshape(-1, 2))):
+    for name, vals in zip(WRINKLE_ATTRS, wrinkle_fields(co, edges)):
         _write_attr(obj, name, vals)
     return out
 

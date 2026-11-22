@@ -26,8 +26,9 @@ INPUTS = [
     ("Tone Variation", "F", 0.3, 0.0, 1.0, "Color", "色むら(大)", "数 cm の大きさのメラニンのむら"),
     ("Mottle", "F", 0.3, 0.0, 1.0, "Color", "血色のむら", "数 mm 〜 1 cm の赤みのまだら"),
     ("Flush", "F", 0.4, 0.0, 1.0, "Color", "頬・鼻・耳の赤み", "場所の重み(頬、鼻、耳、顎)の赤み"),
-    ("Lip Color", "F", 0.7, 0.0, 1.0, "Color", "唇の赤み", "唇の血色の強さ"),
-    ("Lip Melanin", "F", 0.3, 0.0, 1.2, "Color", "唇のメラニン", "唇に残すメラニンの割合(濃い肌は大きく)"),
+    ("Lip Color", "F", 0.7, 0.0, 1.0, "Color", "唇の赤み", "唇の血色の強さ(年齢と性別で落ち、彩度も落ちる)"),
+    ("Lip Melanin", "F", 0.95, 0.0, 1.2, "Color", "唇のメラニン", "唇に残すメラニンの割合(肌とほぼ同じ。濃い肌は大きく)"),
+    ("Lip Thin", "F", 1.0, 0.0, 1.0, "Color", "唇の薄さ", "唇の表皮の薄さ(血の色の出やすさ)。濃い肌は小さく"),
     ("Eye Area Dark", "F", 0.3, 0.0, 1.0, "Color", "目のまわりの濃さ", "まぶたと目のまわりの色の濃さ"),
     ("Under Eye", "F", 0.2, 0.0, 1.0, "Color", "目の下の青み", "目の下のくまの強さ"),
     ("Albedo Override", "C", (0.5, 0.35, 0.3, 1.0), None, None, "Color", "肌の絵", "自分の肌の色の絵をつなぐ(使うときは下の割合を上げる)"),
@@ -51,6 +52,8 @@ INPUTS = [
 
     ("Roughness", "F", 0.50, 0.15, 0.9, "Specular", "粗さ", "広い照りの粗さ"),
     ("Specular", "F", 0.5, 0.0, 1.0, "Specular", "照りの強さ", "0.5 が屈折率 1.4 の素の反射"),
+    ("Edge Specular", "F", 1.0, 0.0, 1.0, "Specular", "斜めの面の照り",
+     "斜めから見た面の広い照りの倍率。濃い肌は小さく(後ろからの光の白い膜で灰色にくすむのを防ぐ)"),
     ("Oil", "F", 0.35, 0.0, 1.0, "Specular", "皮脂", "鋭い照り(皮脂の膜)の強さ。額・鼻・顎で強まる"),
     ("Oil Roughness", "F", 0.28, 0.08, 0.6, "Specular", "皮脂の粗さ", "鋭い照りの粗さ"),
     ("Rough Variation", "F", 0.5, 0.0, 1.0, "Specular", "照りのむら", "粗さと皮脂のむら"),
@@ -175,13 +178,17 @@ def derive(master=None, **kw):
     out["Warmth"] = float(m["warmth"]) + 0.25 * old + 0.15 * _ramp(tone, 0.2, 0.45) * (1.0 - dark) + 0.4 * dark
     out["Saturation"] = 1.0 + 0.2 * dark                    # 濃い肌は灰色にくすんで見えやすい
     out["Tone Variation"] = (0.2 + 0.3 * _ramp(age, 25, 75) + 0.3 * float(m["sun"]) + 0.15 * dark) * (1.0 - 0.6 * smooth)
-    out["Mottle"] = (0.25 + 0.35 * _ramp(age, 30, 75) + 0.2 * child + 0.3 * float(m["blemish"])) * (1.0 - 0.6 * smooth)
+    out["Mottle"] = (0.36 + 0.18 * _ramp(age, 30, 75) + 0.15 * child + 0.3 * float(m["blemish"])) * (1.0 - 0.6 * smooth)
     out["Flush"] = (_curve(age, [(0, 0.75), (10, 0.7), (20, 0.45), (40, 0.4), (60, 0.45), (80, 0.5)])
                     + 0.3 * (float(m["blood"]) - 0.5) + 0.1 * sex * _ramp(age, 40, 60))
-    out["Lip Color"] = _curve(age, [(0, 0.8), (20, 0.75), (40, 0.68), (60, 0.55), (80, 0.42), (100, 0.38)])
-    out["Lip Melanin"] = 0.3 + 0.7 * dark + 0.1 * old
+    # 唇: 赤みは年齢とともに落ち、男性は低い。メラニンは肌とほぼ同じ(濃い肌は少し多い)。薄さ(血の色の出やすさ)は
+    # 濃い肌で小さい。前は唇のメラニンを 3 割に減らしていて、色白と中間の肌の唇が明るい桃色(口紅の色)になった
+    out["Lip Color"] = (_curve(age, [(0, 0.8), (20, 0.75), (40, 0.68), (60, 0.55), (80, 0.42), (100, 0.38)])
+                        - 0.12 * sex)
+    out["Lip Melanin"] = 0.92 + 0.10 * dark
+    out["Lip Thin"] = 1.0 - 0.75 * dark
     out["Eye Area Dark"] = 0.15 + 0.35 * _ramp(age, 30, 75) + 0.1 * dark
-    out["Under Eye"] = (0.12 + 0.4 * _ramp(age, 28, 70)) * (1.0 - 0.5 * smooth) * (1.0 - 0.6 * dark)
+    out["Under Eye"] = (0.20 + 0.35 * _ramp(age, 28, 70)) * (1.0 - 0.5 * smooth) * (1.0 - 0.6 * dark)
 
     out["Freckles"] = float(m["freckles"]) * (1.0 - 0.7 * dark)
     out["Freckle Size"] = 1.0 + 0.3 * _ramp(age, 30, 60)
@@ -205,6 +212,7 @@ def derive(master=None, **kw):
     out["Oil Roughness"] = 0.25 + 0.06 * old
     out["Roughness"] = 0.50 + 0.07 * old + 0.03 * child - 0.05 * (oil - 0.5) - 0.02 * smooth - 0.07 * dark
     out["Specular"] = 0.42
+    out["Edge Specular"] = 1.0 - 0.8 * dark                # 濃い肌は、斜めの面の広い照りが灰色の膜に見える
     out["Rough Variation"] = 0.45 + 0.3 * old
     out["Fuzz"] = (0.18 + 0.12 * child - 0.05 * sex) * (1.0 - 0.6 * dark)
 
