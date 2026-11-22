@@ -136,9 +136,22 @@ class TestParams(unittest.TestCase):
         self.assertAlmostEqual(params.derive(age=60, tone=0.2)["Wrinkles"], 0.66, delta=0.03)
         self.assertGreater(params.derive(age=30, tone=0.2)["SSS Scale"], 3.5)     # 散乱の距離は肌の測定値の並(約 4 mm)
 
+    def test_fine_color_rules(self):
+        """色白の肌は年とともに小さな茶色の点と毛細血管が出る。濃い肌には出ない。濃い肌は透けが短い。"""
+        young, mid, old = (params.derive(age=a, tone=0.12, sun=0.4) for a in (20, 45, 75))
+        dark = params.derive(age=75, tone=0.85, sun=0.4)
+        self.assertLess(young["Freckles"], 0.05)
+        self.assertGreater(mid["Freckles"], 0.08)
+        self.assertEqual(dark["Freckles"], 0.0)
+        self.assertEqual(young["Capillaries"], 0.0)
+        self.assertGreater(old["Capillaries"], 0.6)
+        self.assertEqual(dark["Capillaries"], 0.0)
+        self.assertLess(dark["SSS Scale"], 0.7 * old["SSS Scale"])
+
     def test_zone_attr_names(self):
         self.assertEqual(params.ZONE_ATTR["Zone Under Eye"], "skc_under_eye")
-        self.assertEqual(len(params.ZONES), 9)
+        self.assertEqual(params.ZONE_ATTR["Zone Lip Upper"], "skc_lip_upper")
+        self.assertEqual(len(params.ZONES), 10)
 
     def test_presets_use_known_keys(self):
         for name, (_label, vals) in params.PRESETS.items():

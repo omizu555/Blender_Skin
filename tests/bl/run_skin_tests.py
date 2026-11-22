@@ -213,6 +213,17 @@ class TestApply(unittest.TestCase):
         self.assertGreater(float(lw[on].max()), 0.98)
         self.assertGreater(int(((lw > 0.55) & (lw < 0.95)).sum()), 80)     # 奥行きの段がある
         self.assertGreater(int((np.abs(lw - 0.5) < 0.02).sum()), 30)       # 肌との境の輪
+        gu = body.vertex_groups["skc_lip_upper"].index         # 上唇: 唇の頂点のおよそ半分。唇の外には無い
+        up = np.zeros(len(me.vertices), np.float32)
+        for v in me.vertices:
+            for g in v.groups:
+                if g.group == gu:
+                    up[v.index] = g.weight
+        self.assertEqual(int(((up > 0.05) & ~on).sum()), 0)
+        frac = float((up[on] > 0.5).mean())
+        self.assertTrue(0.35 < frac < 0.65, frac)
+        zb = zones._basis(body)[:, 2]
+        self.assertGreater(float(zb[on & (up > 0.9)].mean()), float(zb[on & (up < 0.1)].mean()) + 0.003)
         n = len(me.vertices)
         vals = {}
         for name in zones.WRINKLE_ATTRS:                        # しわの向きの属性

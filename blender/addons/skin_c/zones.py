@@ -7,6 +7,7 @@
     (lips、ears、fingernails、toenails)があればそれを使う。
   - ほかのメッシュは、同じ名前の頂点グループ(skc_cheek など)を作って重みで塗る。
   - 唇の重み skc_lips は、0.5 が唇の縁(肌との境)、1 が唇の奥(口の合わせ目の側)と読む(lip_depth)。
+    skc_lip_upper は上唇で 1(上唇は下唇より色が濃い。濃い肌で差が大きい)。
 """
 import bpy
 import numpy as np
@@ -128,6 +129,20 @@ def lip_depth(co, lips, edges):
     for i, d in dist.items():
         taper = np.sqrt(max(0.06, 1.0 - ((co[i, 0] - xmid) / _LIP_HALF_WIDTH) ** 2))
         out[i] = lips[i] * (0.5 + 0.5 * min(1.0, d / (_LIP_DEPTH_MM * 0.001 * taper)))
+    return out
+
+
+def lip_upper(co, lips):
+    """上唇の重み(頂点ごと、0〜1)。co は元の形の頂点の位置、lips は lip_depth の重み(縁 0.5、奥 1)。
+    口の合わせ目の高さを、唇の奥の頂点(重み 0.9 より大きい)の高さから横の位置の 2 次式で求め、それより上を上唇とする。"""
+    on = lips > 0.05
+    deep = lips > 0.9
+    out = np.zeros(len(lips), np.float32)
+    if int(deep.sum()) < 6:
+        return out
+    k = np.polyfit(np.abs(co[deep, 0]), co[deep, 2], 2)
+    line = np.polyval(k, np.abs(co[:, 0]))
+    out[on] = _smooth((co[on, 2] - line[on]) / 0.0016 + 0.5)
     return out
 
 
@@ -349,7 +364,8 @@ def ensure(obj, force=False):
     nails = _group(obj, ("fingernails", "toenails"))
     if nails is None:
         nails = np.zeros(len(co), np.float32)
-    for name, w in (("skc_lips", lips), ("skc_ear", ears), ("skc_nail", nails)):
+    for name, w in (("skc_lips", lips), ("skc_lip_upper", lip_upper(co, lips)), ("skc_ear", ears),
+                    ("skc_nail", nails)):
         _write(obj, name, w)
         out[name] = int((w > 0.05).sum())
     for name, vals in zip(WRINKLE_ATTRS, wrinkle_fields(co, faces=_faces(me))):

@@ -40,6 +40,7 @@ INPUTS = [
     ("Moles", "F", 0.2, 0.0, 1.0, "Spots", "ほくろ", "ほくろの量"),
     ("Redness Spots", "F", 0.1, 0.0, 1.0, "Spots", "赤い点", "小さな赤み(吹き出物の跡、毛細血管)"),
     ("Veins", "F", 0.0, 0.0, 1.0, "Spots", "血管", "青い血管の透け"),
+    ("Capillaries", "F", 0.0, 0.0, 1.0, "Spots", "毛細血管", "頬と小鼻の細い赤い血管(高齢の色白の肌)"),
 
     ("Pores", "F", 1.0, 0.0, 3.0, "Relief", "毛穴", "毛穴の深さの倍率"),
     ("Pore Size", "F", 1.0, 0.5, 2.5, "Relief", "毛穴の大きさ", "毛穴の間隔と径の倍率"),
@@ -71,6 +72,7 @@ INPUTS = [
     ("Zone Eye", "Z", 0.0, 0.0, 1.0, "Zones", "目のまわり", ""),
     ("Zone Under Eye", "Z", 0.0, 0.0, 1.0, "Zones", "目の下", ""),
     ("Zone Lips", "Z", 0.0, 0.0, 1.0, "Zones", "唇", ""),
+    ("Zone Lip Upper", "Z", 0.0, 0.0, 1.0, "Zones", "上唇", ""),
     ("Zone Ear", "Z", 0.0, 0.0, 1.0, "Zones", "耳", ""),
     ("Zone Nail", "Z", 0.0, 0.0, 1.0, "Zones", "爪", ""),
     ("Wrinkle Phase", "A", 0.0, None, None, "Zones", "しわの位相",
@@ -189,13 +191,16 @@ def derive(master=None, **kw):
     out["Eye Area Dark"] = 0.15 + 0.35 * _ramp(age, 30, 75) + 0.1 * dark
     out["Under Eye"] = (0.20 + 0.35 * _ramp(age, 28, 70)) * (1.0 - 0.5 * smooth) * (1.0 - 0.6 * dark)
 
-    out["Freckles"] = float(m["freckles"]) * (1.0 - 0.7 * dark)
+    # 色白の肌は、そばかすのつまみが 0 でも、年とともに小さな茶色の点がまばらに出る(日焼けの跡)
+    out["Freckles"] = (float(m["freckles"]) * (1.0 - 0.7 * dark)
+                       + light * (0.06 + 0.15 * float(m["sun"])) * _ramp(age, 15, 40))
     out["Freckle Size"] = 1.0 + 0.3 * _ramp(age, 30, 60)
     out["Age Spots"] = min(1.0, _curve(age, [(30, 0.0), (45, 0.2), (60, 0.43), (75, 0.88), (85, 1.0)])
                            * (0.45 + 0.9 * float(m["sun"])) * (1.0 - 0.45 * dark))
     out["Moles"] = float(m["moles"]) * (0.4 + 0.6 * _ramp(age, 5, 25))
     out["Redness Spots"] = min(1.0, float(m["blemish"]) + 0.35 * teen + 0.15 * old * light)
     out["Veins"] = min(1.0, (0.05 + 0.5 * _ramp(age, 55, 90)) * (0.4 + 0.6 * light))
+    out["Capillaries"] = 0.9 * _ramp(age, 40, 75) * light * (1.0 - 0.5 * smooth)
 
     out["Pores"] = (_curve(age, [(0, 0.15), (10, 0.3), (18, 0.8), (30, 1.0), (45, 1.25), (70, 1.35)])
                     * (1.0 + 0.3 * sex) * (1.0 - 0.7 * smooth))
@@ -219,7 +224,9 @@ def derive(master=None, **kw):
     out["Rough Variation"] = 0.45 + 0.3 * old
     out["Fuzz"] = (0.18 + 0.12 * child - 0.05 * sex) * (1.0 - 0.6 * dark)
 
-    out["SSS Scale"] = 4.0 * (1.0 + 0.25 * child + 0.1 * old)              # 子どもと高齢の薄い肌は少し透ける
+    # 子どもと高齢の薄い肌は少し透ける。濃い肌は、表皮のメラニンが出入りの光を吸うので、透けが見えにくい(耳や影の境が
+    # 橙に光った)
+    out["SSS Scale"] = 4.0 * (1.0 + 0.25 * child + 0.1 * old) * (1.0 - 0.4 * dark)
     out["Seed"] = float(m["seed"])
     for name, kind, _d, lo, hi, *_rest in INPUTS:            # 範囲に収める
         if kind == "F":
