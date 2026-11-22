@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 13
+VERSION = 15
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -451,27 +451,30 @@ def build_group(name=GROUP):
     vp = G.voronoi(P, G.div(1.33, G.inp("Pore Size")))
     pr, pg, _pb = G.sep(vp.outputs["Color"])
     prad = G.madd(pr, 0.18, 0.12)
-    pit = G.smooth(vp.outputs["Distance"], prad, G.mul(prad, 0.15))
+    pit = G.smooth(vp.outputs["Distance"], G.mul(prad, 1.25), 0.0)        # 縁をなだらかに(縁が立つと白い点に光った)
     ppresent = G.smooth(pg, G.madd(pore_zone, 0.5, 0.4), G.madd(pore_zone, 0.5, 0.3))
     pore = G.mul(pit, ppresent, G.madd(pore_zone, 0.6, 0.4))
-    h_pore = G.mul(pore, G.inp("Pores"), -0.12)
+    h_pore = G.mul(pore, G.inp("Pores"), -0.16)
 
-    # きめ: 皮丘(0.33 mm の升目の丸い丘。升目の乱れを抑えて菱形に近く)、大きめの丘(1.1 mm)、でこぼこ(0.9 mm の雑音)、
-    # 粒(0.16 mm)。升目の縁を細い線で彫ると、照りの中で干上がった泥や陶器のひびに見えた(tmp/skin_c/t1、確かめ役 b0)。
-    # 丘を丸く盛り、谷は丘の間に自然にできる形にする
+    # きめ: 肌の凹凸は、平らな丘の間の浅い溝(皮溝)と毛穴のくぼみが主で、出っ張りは少ない。
+    #   - 皮丘(0.42 mm の升目)。升目の縁へ向かって下がる、上が平らな丘。溝は升目の幅の 1/4 ほど
+    #   - 主な皮溝(1.3 mm の升目の縁の細い線)。雑音で、ある所と無い所を作る
+    #   - でこぼこ(0.9 mm の雑音)、粒(0.16 mm)
+    # 試したこと: 升目の縁を細い線のまま深く彫ると、照りの中で干上がった泥や陶器のひびに見えた(t1、確かめ役 b0)。
+    # 丘を丸く盛ると(1.1 mm の丸い丘)、斜めの光で鳥肌・紙やすりのような粒に見えた(tmp/skin_c/t5/kf_cmp.jpg)
     micro_zone = G.clamp01(G.sub(1.0, G.add(lips, nail, G.mul(eye, 0.3))))
     p_rot = G.rotate(P, (0.5, 0.9, 0.3))
-    c1 = G.voronoi(p_rot, 1 / 0.33, rand=0.55)
-    c2 = G.voronoi(G.offset(p_rot, (31.0, 7.0, 19.0)), 1 / 1.1, rand=0.6)
-    dome1 = G.smooth(c1.outputs["Distance"], 0.62, 0.0)
-    dome2 = G.smooth(c2.outputs["Distance"], 0.65, 0.0)
-    furrow = G.inv(dome2)
+    c1 = G.voronoi(p_rot, 1 / 0.42, feature="DISTANCE_TO_EDGE", rand=0.6)
+    c2 = G.voronoi(G.offset(p_rot, (31.0, 7.0, 19.0)), 1 / 1.3, feature="DISTANCE_TO_EDGE", rand=0.75)
+    plateau = G.smooth(c1.outputs["Distance"], 0.0, 0.26)
+    line_mask = G.smooth(G.noise(G.offset(P, (23.0, 45.0, 67.0)), 1 / 3.5, 2.0, 0.5), 0.35, 0.65)
+    lines = G.mul(G.smooth(c2.outputs["Distance"], 0.09, 0.0), line_mask)
+    furrow = G.clamp01(G.add(G.mul(G.inv(plateau), 0.5), lines))
     hill = G.centered(G.noise(G.offset(P, (13.0, 29.0, 71.0)), 1 / 0.9, 3.0, 0.6))
     grain = G.centered(G.noise(G.offset(P, (83.0, 5.0, 41.0)), 1 / 0.16, 2.0, 0.5))
-    _c2r, c2g, _c2b = G.sep(c2.outputs["Color"])
     patch = G.madd(G.noise(G.offset(P, (59.0, 67.0, 3.0)), 1 / 4.0, 2.0, 0.5), 0.8, 0.6)      # 場所ごとの強弱 0.6〜1.4
-    h_micro = G.mul(G.add(G.mul(dome1, 0.05), G.mul(dome2, G.madd(c2g, 0.05, 0.02)), G.mul(hill, 0.05),
-                          G.mul(grain, 0.012)), micro_zone, patch, G.inp("Micro Relief"))
+    h_micro = G.mul(G.add(G.mul(plateau, 0.06), G.mul(lines, -0.06), G.mul(hill, 0.06), G.mul(grain, 0.012)),
+                    micro_zone, patch, G.inp("Micro Relief"))
 
     # 唇の縦の筋: 上下に長い雑音の谷
     ln = G.centered(G.noise(G.vmath("MULTIPLY", P, (1.0, 1.0, 0.12)), 1 / 0.7, 2.0, 0.5))
@@ -488,13 +491,14 @@ def build_group(name=GROUP):
     n_macro = bump0.outputs["Normal"]
     bump = G.node("ShaderNodeBump")
     G.put(bump.inputs["Strength"], 1.0)
-    G.put(bump.inputs["Filter Width"], 0.3)                  # 傾きを測る幅(画素)。1.0 では顔全体の構図で照りが一枚の膜になった
+    G.put(bump.inputs["Filter Width"], 0.6)                  # 傾きを測る幅(画素)。1.0 では顔全体の構図で照りが一枚の膜に、
+    # 0.3 では画素より細かい凹凸が照りを広げて乳白色の膜になった(確かめ役 i05)
     G.put(bump.inputs["Distance"], G.div(0.001, G.inp("Scale")))
     G.put(bump.inputs["Height"], height)
     n_detail = bump.outputs["Normal"]
     geo = G.node("ShaderNodeNewGeometry")
     n_diff = G.vmath("NORMALIZE", G.mixv(G.inp("Diffuse Detail"), n_macro, n_detail))
-    n_coat = G.vmath("NORMALIZE", G.mixv(0.5, n_macro, n_detail))
+    n_coat = G.vmath("NORMALIZE", G.mixv(0.85, n_macro, n_detail))
 
     # ---- 照り ----
     G.section("照り")

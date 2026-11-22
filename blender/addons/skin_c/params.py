@@ -201,10 +201,10 @@ def derive(master=None, **kw):
 
     oil = float(m["oil"])
     oil_age = _curve(age, [(0, 0.35), (10, 0.45), (17, 1.15), (30, 1.0), (50, 0.8), (70, 0.55), (90, 0.45)])
-    out["Oil"] = min(1.0, 0.65 * oil * oil_age * (1.0 + 0.2 * sex) * (1.0 + 0.7 * dark))
-    out["Oil Roughness"] = 0.33 + 0.05 * old
+    out["Oil"] = min(1.0, 0.65 * oil * oil_age * (1.0 + 0.2 * sex) * (1.0 + 0.4 * dark))
+    out["Oil Roughness"] = 0.25 + 0.06 * old
     out["Roughness"] = 0.50 + 0.07 * old + 0.03 * child - 0.05 * (oil - 0.5) - 0.02 * smooth - 0.07 * dark
-    out["Specular"] = 0.5
+    out["Specular"] = 0.42
     out["Rough Variation"] = 0.45 + 0.3 * old
     out["Fuzz"] = (0.18 + 0.12 * child - 0.05 * sex) * (1.0 - 0.6 * dark)
 

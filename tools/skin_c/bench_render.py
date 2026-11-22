@@ -28,8 +28,12 @@ for _p in (ROOT / "blender" / "addons", ROOT / "tools", ROOT / "tools" / "real_p
 # 構図: 目の高さの点からのずれ(m。+x は人物の左、+z は上)、縦の画角(m)、焦点距離、カメラの方位(度。正で人物の左側から)
 VIEWS = {
     "face": {"off": (0.0, 0.0, -0.035), "h": 0.245, "lens": 85.0, "yaw": 0.0, "res": (1200, 1500)},
-    "cheek": {"off": (0.040, 0.0, -0.047), "h": 0.070, "lens": 200.0, "yaw": 32.0, "res": (1400, 1000)},
+    # 頬の寄りは、キーを顔の反対側へ移して描く(光が鼻を越えて頬を斜めに照らし、凹凸が見える。正面からの光では
+    # 明るい肌の凹凸がほとんど見えなかった)
+    "cheek": {"off": (0.040, 0.0, -0.047), "h": 0.070, "lens": 200.0, "yaw": 32.0, "res": (1400, 1000), "key_flip": True},
     "q34": {"off": (0.0, 0.0, -0.03), "h": 0.30, "lens": 85.0, "yaw": 42.0, "res": (1200, 1500)},
+    # 光の当たらない側の頬の寄り(キーが斜めから当たり、凹凸が見える)
+    "rake": {"off": (-0.040, 0.0, -0.047), "h": 0.070, "lens": 200.0, "yaw": -32.0, "res": (1400, 1000)},
     "brow": {"off": (0.0, 0.0, 0.035), "h": 0.070, "lens": 200.0, "yaw": 0.0, "res": (1400, 1000)},
 }
 
@@ -120,8 +124,15 @@ def main():
     _crown, eye = bs.head_points(body)
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    key = bpy.data.objects.get("RealKey")
+    key_home = (key.location.copy(), key.rotation_euler.copy()) if key is not None else None
     for name in [v for v in a.views.split(",") if v]:
         place_camera(scene, eye, VIEWS[name])
+        if key is not None:
+            key.location, key.rotation_euler = key_home[0].copy(), key_home[1].copy()
+            if VIEWS[name].get("key_flip") and not a.keep_lights:
+                key.location.x = 2.0 * eye[0] - key.location.x
+                key.rotation_euler = (Vector(eye) - key.location).to_track_quat("-Z", "Y").to_euler()
         scene.render.resolution_percentage = a.res
         scene.render.filepath = str(out / f"{a.name}_{name}.png")
         bpy.ops.render.render(write_still=True)
