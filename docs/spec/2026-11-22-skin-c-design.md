@@ -224,8 +224,8 @@ api.remove(obj)                               # 元の材質に戻す(うぶ毛�
 ## 確かめ方
 
 確かめ用の頭は 6 人で、年齢と肌の色が違う（22 歳の明るい肌、27 歳の濃い肌、45 歳の色白、60 歳の中間、75 歳の色白、70 歳の濃い肌）。
-`tools/skin_c/bench_build.py` が、TOOL_C（`E:\temp\BlenderAnime\TOOL_C`）の face_c のプリセットと `tools/real_portrait/build_scene.py` で作り、確かめ用の光と頭の点（目の中間と頭頂）を場面に焼き込む（`tools/skin_c/bench_scene.py`）。
-描く台本（`bench_render.py`、`gallery.py`、`demo.py`）は、焼き込んだ場面だけで動き、TOOL_C は要らない。
+`tools/skin_c/bench_build.py` が、作者の別の道具 Real_G（`E:\temp\BlenderAnime\Real_G`。2026-11-23 に TOOL_C から分けた）の face_c のプリセットと `tools/real_portrait/build_scene.py` で作り、確かめ用の光と頭の点（目の中間と頭頂）を場面に焼き込む（`tools/skin_c/bench_scene.py`）。
+描く台本（`bench_render.py`、`gallery.py`、`demo.py`）は、焼き込んだ場面だけで動き、Real_G は要らない。
 `tools/skin_c/verify.py` が、6 人に今の肌を付けて顔の正面と頬の寄りを描き、新しく立ち上げた Claude（確かめ役）に採点してもらう。
 点数は、人物ごとに 0.6 × 写実さ + 0.2 × 年齢らしさ + 0.2 × 肌の色の自然さ の平均で、10 点満点である。
 

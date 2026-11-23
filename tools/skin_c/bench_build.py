@@ -1,13 +1,14 @@
 """肌の確かめ用の頭(年齢と肌の色の違う 6 人)を作る。1 人 30 秒ほど。作った場面は使い回す。
 
-  python tools/skin_c/bench_build.py [--only s1,s3] [--out tmp/skin_c/bench] [--tool-c E:/temp/BlenderAnime/TOOL_C]
+  python tools/skin_c/bench_build.py [--only s1,s3] [--out tmp/skin_c/bench] [--tool-c E:/temp/BlenderAnime/Real_G]
   python tools/skin_c/bench_build.py --bake-only [--only s1,s3]      光と頭の点を焼き込み直すだけ
 
-頭を作るには TOOL_C(キャラクターデザインツール。E:/temp/BlenderAnime/TOOL_C)が要る。--tool-c か、環境変数
-SKIN_C_TOOL_C でその場所を渡す。描く台本(bench_render.py など)は、作った場面だけで動き、TOOL_C は要らない。
+頭を作るには、作者の別のプロジェクト Real_G(写実的な頭の模型を作る。E:/temp/BlenderAnime/Real_G。2026-11-23 に
+TOOL_C から分けた)が要る。--tool-c か、環境変数 SKIN_C_TOOL_C でその場所を渡す(名前は TOOL_C にあったころのまま)。
+描く台本(bench_render.py など)は、作った場面だけで動き、Real_G は要らない。
 
-各人: TOOL_C の face_c のプリセットを読み、髪を額の出る形にし、必要なら年を取らせ(face_c の age.aged_values)、
-TOOL_C の tools/real_portrait/build_scene.py で目・まつ毛・口の中・髪・服まで組み立てて <out>/<名前>/scene.blend に
+各人: Real_G の face_c のプリセットを読み、髪を額の出る形にし、必要なら年を取らせ(face_c の age.aged_values)、
+Real_G の tools/real_portrait/build_scene.py で目・まつ毛・口の中・髪・服まで組み立てて <out>/<名前>/scene.blend に
 保存する。続けて、確かめ用の光と頭の点(目の中間と頭頂)を場面に焼き込む(bench_scene.bake)。
 肌は bench_render.py が SkinC に差し替える。
 """
@@ -20,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BLENDER = r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
-TOOL_C = os.environ.get("SKIN_C_TOOL_C", r"E:\temp\BlenderAnime\TOOL_C")
+TOOL_C = os.environ.get("SKIN_C_TOOL_C", r"E:\temp\BlenderAnime\Real_G")   # 頭を作る道具の根(元は TOOL_C)
 
 # 名前: (プリセット, 形の年齢(None はそのまま), 元の年齢, 髪の形, 髪のメラニン(None はそのまま), 肌のつまみ)
 SUBJECTS = {
@@ -97,13 +98,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
     ap.add_argument("--out", default=str(ROOT / "tmp" / "skin_c" / "bench"))
-    ap.add_argument("--tool-c", default=TOOL_C, help="TOOL_C の根のフォルダ(face_c と build_scene.py を使う)")
+    ap.add_argument("--tool-c", default=TOOL_C, help="頭を作る道具 Real_G の根のフォルダ(face_c と build_scene.py を使う)")
     ap.add_argument("--bake-only", action="store_true", help="頭は作り直さず、光と頭の点を焼き込み直すだけ")
     a = ap.parse_args()
     out = Path(a.out).resolve()
     tool_c = Path(a.tool_c).resolve()
     if not (tool_c / "tools" / "real_portrait" / "build_scene.py").exists():
-        raise SystemExit(f"TOOL_C が見つかりません({tool_c})。--tool-c か環境変数 SKIN_C_TOOL_C で場所を渡してください")
+        raise SystemExit(f"頭を作る道具 Real_G が見つかりません({tool_c})。--tool-c か環境変数 SKIN_C_TOOL_C で場所を渡してください")
     names = [n for n in a.only.split(",") if n] or list(SUBJECTS)
     failed = []
     for name in names:

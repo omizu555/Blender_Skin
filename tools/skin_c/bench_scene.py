@@ -2,9 +2,9 @@
 
 場面には、確かめ用の光と、頭の点(目の中間と頭頂)が焼き込んである(tools/skin_c/bench_build.py が作る)。
 描く台本(bench_render.py、gallery.py、demo.py)は、肌を付けてカメラを置き、描画の設定をするだけでよい。
-TOOL_C(face_c、tools/real_portrait/build_scene.py)は要らない。
+頭を作る道具 Real_G(face_c、tools/real_portrait/build_scene.py。元は TOOL_C にあった)は要らない。
 
-光と頭の点は、TOOL_C の build_scene.py の setup_lighting、eye_catchlight、head_points で作る。値は BENCH_LIGHTS を
+光と頭の点は、Real_G の build_scene.py の setup_lighting、eye_catchlight、head_points で作る。値は BENCH_LIGHTS を
 build_scene の LIGHTS に重ねたもの。ここの setup_render は、build_scene の setup_render と同じ描画の設定をする
 (ただし、色の変換(view transform)には触らない。場面に保存された値を使う)。
 """
@@ -15,7 +15,7 @@ import bpy
 PROP = "skc_bench"          # 場面の独自の欄(JSON): {"eye", "crown", "exposure", "lights"}
 LIGHTS_VERSION = "bench_v1"
 
-# 確かめ用の光(TOOL_C の build_scene.py の LIGHTS に重ねる)。キーを小さめにして照りと凹凸を見やすく、縁の光は白に
+# 確かめ用の光(Real_G の build_scene.py の LIGHTS に重ねる)。キーを小さめにして照りと凹凸を見やすく、縁の光は白に
 BENCH_LIGHTS = {"key_size": 0.5, "key_w": 55.0, "fill_w": 12.0, "rim_l_w": 10.0, "rim_r_w": 14.0,
                 "rim_color": (1.0, 0.95, 0.9), "top_w": 2.0, "world": 0.15, "exposure": -0.6}
 
@@ -93,7 +93,7 @@ def setup_render(scene, samples, res, prefilter="ACCURATE"):
 
 
 def bake(blend, tool_c):
-    """場面に、確かめ用の光と頭の点を焼き込んで保存する。TOOL_C の build_scene.py を使う(tool_c はその根のフォルダ)。"""
+    """場面に、確かめ用の光と頭の点を焼き込んで保存する。Real_G の build_scene.py を使う(tool_c はその根のフォルダ)。"""
     import sys
     from pathlib import Path
     tool_c = Path(tool_c)

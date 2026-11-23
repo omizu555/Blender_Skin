@@ -36,7 +36,7 @@ python tools/skin_c/demo.py
 ```
 
 `output/skin_c/skin_c_demo_s1.blend` 〜 `s6.blend` ができる（6 人。22 歳の明るい肌、27 歳の濃い肌、45 歳の色白、60 歳の中間、75 歳の色白、70 歳の濃い肌）。
-確かめ用の頭は `python tools/skin_c/bench_build.py` で作る。頭を作るときだけ、作者の別の道具（TOOL_C）の顔の道具を使う。
+確かめ用の頭は `python tools/skin_c/bench_build.py` で作る。頭を作るときだけ、作者の別の道具（Real_G。元は TOOL_C にあった）の顔の道具を使う。
 頭の地肌の覆いを隠して、はげ頭で作るときは `--bald` を付ける。
 
 1. ファイルを Blender で開く。3D ビューはカメラからの「マテリアルプレビュー」になっていて、体が選ばれている。

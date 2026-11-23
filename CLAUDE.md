@@ -41,7 +41,7 @@
 - 参考の製品 GlobalSkin のファイルは取りに行かない。宣伝の絵（`tmp/ref_skin/dl`）は社内で見るだけにし、確かめ役にも外にも出さない。
 - 落としたファイルは信用しない（中の台本を動かさない。読む Python は `-I` で動かす）。
 - ウェブ検索は、一般的な技法の言葉でだけ行う。
-- 確かめ用の頭を作り直すとき（`tools/skin_c/bench_build.py`）だけ TOOL_C を使う。描く台本は TOOL_C に依らない。
+- 確かめ用の頭を作り直すとき（`tools/skin_c/bench_build.py`）だけ、作者の別のプロジェクト Real_G（`E:\temp\BlenderAnime\Real_G`。写実的な頭の模型を作る。2026-11-23 に TOOL_C から分けた）の face_c と `build_scene.py` を使う。描く台本は Real_G に依らない。
 
 ## 落とし穴（詳しくは設計の文書）
 
