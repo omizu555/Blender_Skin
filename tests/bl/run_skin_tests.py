@@ -365,7 +365,8 @@ class TestApply(unittest.TestCase):
         fz = fuzz.find(body)
         self.assertIsNotNone(fz)
         self.assertTrue(15000 < len(fz.data.curves) < 70000, len(fz.data.curves))
-        # ひげの場所: 鼻の下と顎で濃く、頬の下半分で薄い。唇・耳・額・目のまわり・助けの形には無い。左右対称
+        # ひげの場所: 鼻の下と顎で濃く、顎の横で半分ほど、頬の上のほうはごく薄い。唇・耳・額・目のまわり・助けの形には
+        # 無い。左右対称
         gb = body.vertex_groups["skc_beard"].index
         bw = np.zeros(len(me.vertices), np.float32)
         for v in me.vertices:
@@ -379,15 +380,17 @@ class TestApply(unittest.TestCase):
         chin = skin & (np.abs(cb[:, 0]) < 0.012) & (cb[:, 2] > 1.440) & (cb[:, 2] < 1.462) & (cb[:, 1] < -0.12)
         must = skin & (np.abs(cb[:, 0]) < 0.015) & (cb[:, 2] > 1.4965) & (cb[:, 2] < 1.5025) & (cb[:, 1] < -0.14) & ~on
         cheek = skin & (np.abs(cb[:, 0]) > 0.04) & (cb[:, 2] > 1.47) & (cb[:, 2] < 1.485) & (cb[:, 1] < -0.09)
-        for name, sel in (("chin", chin), ("must", must), ("cheek", cheek)):
+        upper = skin & (np.abs(cb[:, 0]) > 0.045) & (cb[:, 2] > 1.50) & (cb[:, 2] < 1.515) & (cb[:, 1] < -0.06)
+        for name, sel in (("chin", chin), ("must", must), ("cheek", cheek), ("upper", upper)):
             self.assertGreater(int(sel.sum()), 5, name)
         self.assertGreater(float(bw[chin].min()), 0.85)
         self.assertGreater(float(bw[must].mean()), 0.85)
         self.assertTrue(0.3 < float(bw[cheek].mean()) < 0.75, float(bw[cheek].mean()))
+        self.assertLess(float(bw[upper].mean()), 0.2)             # 頬骨の下まで同じ密度にしない
         self.assertEqual(float(bw[lw > 0.6].max()), 0.0)
         self.assertEqual(float(bw[eg > 0.5].max()), 0.0)
         self.assertEqual(float(bw[bg < 0.5].max()), 0.0)
-        self.assertEqual(float(bw[cb[:, 2] > 1.545].max()), 0.0)            # 目より上には無い
+        self.assertEqual(float(bw[cb[:, 2] > 1.53].max()), 0.0)             # 頬骨より上には無い
         self.assertEqual(float(bw[cb[:, 2] < 1.36].max()), 0.0)             # 胸より下には無い
         self.assertEqual(int((bw[cb[:, 0] > 1e-4] > 0.05).sum()), int((bw[cb[:, 0] < -1e-4] > 0.05).sum()))
         gu = body.vertex_groups["skc_lip_upper"].index         # 上唇: 唇の頂点のおよそ半分。唇の外には無い
@@ -500,7 +503,7 @@ class TestRender(unittest.TestCase):
 
     def test_beard_darkens_and_cools_the_skin(self):
         """ひげの剃り跡: ひげの場所の重み(頂点グループ skc_beard)がある所は、男性の肌で暗く、青みに寄る。女性の肌は
-        変わらない。白い毛ばかり(Beard Gray = 1)なら、暗くならない。"""
+        変わらない。白い毛ばかり(Beard Gray = 1)なら、青みは 3 割だけ残る。"""
         cols = {}
         for key, kw in (("woman", {"sex": 0.0}), ("man", {"sex": 1.0}),
                         ("gray", {"sex": 1.0, "overrides": {"Beard Gray": 1.0}})):
@@ -512,7 +515,8 @@ class TestRender(unittest.TestCase):
         woman, man, gray = cols["woman"], cols["man"], cols["gray"]
         self.assertLess(man[0], 0.93 * woman[0])                  # 暗い
         self.assertGreater(man[2] / man[0], 1.04 * woman[2] / woman[0])       # 赤より青が残る(青み)
-        self.assertGreater(gray[0], 0.97 * woman[0])              # 白い毛は、青みも点も出ない(明るい灰色の点だけ)
+        self.assertGreater(gray[0], 0.90 * woman[0])              # 白い毛は、焦茶の点が出ず、青みは 3 割だけ
+        self.assertGreater(gray[0], 1.06 * man[0])
 
     def test_eevee_renders_skin(self):
         """EEVEE(普段の表示と Material Preview)でも肌の色で描ける。材質が読む頂点の属性が 14 個を超えると、

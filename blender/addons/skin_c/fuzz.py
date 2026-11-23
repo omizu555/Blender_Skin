@@ -22,8 +22,8 @@ DENSITY_ATTR = "skc_fuzz"
 UV_ATTR = "surface_uv_coordinate"
 REST = "rest_position"
 DEFORM_GROUP = "SkinCFuzzDeform"
-POINTS = 5                          # 毛 1 本の点の数
-EEVEE_OPACITY = 0.12                # EEVEE(普段の表示)での毛の濃さ(1 画素の線に対する、実際の毛の幅の割合)
+POINTS = 7                          # 毛 1 本の点の数
+EEVEE_OPACITY = 0.10                # EEVEE(普段の表示)での毛の濃さ(1 画素の線に対する、実際の毛の幅の割合)
 
 
 def spec(master, vals):
@@ -105,8 +105,11 @@ def _material(name, melanin):
     hb.parametrization = "MELANIN"
     hb.inputs["Melanin"].default_value = melanin
     hb.inputs["Melanin Redness"].default_value = 0.6
-    hb.inputs["Roughness"].default_value = 0.6
-    hb.inputs["Radial Roughness"].default_value = 0.75
+    # 毛の表面の白い照りを少し弱く、広くする(粗さを上げ、屈折率を下げる)。陰の中の毛が、後ろからの光で白く浮いて
+    # 引っかき傷・糸くずに見えた(確かめ役 r2_6〜r2_10)
+    hb.inputs["Roughness"].default_value = 0.7
+    hb.inputs["Radial Roughness"].default_value = 0.8
+    hb.inputs["IOR"].default_value = 1.45
     hb.inputs["Random Color"].default_value = 0.2
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     out.name = "Cycles"
@@ -141,11 +144,36 @@ def _ensure_rest_position(me):
     a.data.foreach_set("vector", co)
 
 
+def _step(v):
+    v = np.clip(v, 0.0, 1.0)
+    return v * v * (3.0 - 2.0 * v)
+
+
+def flow(P, x0, half_width, z0, z1):
+    """毛の流れの向き(毛根の位置 P ごとのベクトル。元の形の座標: +x が体の左、−y が前、+z が上)。
+
+    x0 は顔の真ん中、half_width は顔の幅の半分、z0〜z1 は毛の生える高さの範囲。
+    真ん中(鼻筋、口の上下、顎)は真下へ、左右へ離れるほど外へ開く(真ん中から扇の形)。頬は下〜外へ、顔の横は
+    下〜後ろ(耳の側)へ、額は外へ。"""
+    dx = (P[:, 0] - x0) / max(half_width, 1e-6)
+    ax = np.abs(dx)
+    top = _step(((P[:, 2] - z0) / max(z1 - z0, 1e-6) - 0.72) / 0.15)          # 額で 1
+    out = np.zeros((len(P), 3))
+    out[:, 0] = np.tanh(dx / 0.15) * (0.2 + 0.55 * _step(ax / 0.6)) * (1.0 + 0.6 * top)
+    out[:, 1] = 0.12 + 0.55 * _step((ax - 0.6) / 0.3)
+    out[:, 2] = -(0.85 - 0.5 * top)
+    return out
+
+
 def strands(co, tri, dens, sp, rng=None):
     """元の形の頂点の位置 co、三角形の頂点の番号 tri (m, 3)、頂点ごとの密度 dens から、毛を作る(bpy を使わない)。
 
     返り値: (点 (本数, POINTS, 3)、半径 (本数, POINTS)、毛根のある三角形の番号、毛根の重心座標 (本数, 3))。
-    毛根は、面積 x 密度に比例して散らす。向きは、下・外・少し後ろへ流し、面から 30 度ほど起こして、先を面へ寝かせる。"""
+    毛根は、面積 x 密度に比例して散らす。向きは流れ(flow)に沿わせ、ゆるいうねり(25 mm と 9 mm)と 1 本ごとのずれ
+    (12 度)を足す。面から 22 度ほど起こして、先を面へ寝かせ、横へゆるく曲げる。1 本ごとに 28 度ばらつかせた短い
+    まっすぐな毛は「向きがそろわず、短い線分をばらまいたよう。糸くず・ひっかき傷」と言われた(確かめ役 r2_6〜r2_10)。
+    本数を変えずに細く短くすると見えなくなり、「何も載っていない面」「まばら」と言われた(r2_7、r2_10)ので、細くする
+    ぶん、長く多くする(params.fuzz_spec)。"""
     rng = np.random.default_rng(sp["seed"]) if rng is None else rng
     p0, p1, p2 = co[tri[:, 0]], co[tri[:, 1]], co[tri[:, 2]]
     fn = np.cross(p1 - p0, p2 - p0)
@@ -168,20 +196,22 @@ def strands(co, tri, dens, sp, rng=None):
     P = (co[t] * bary[:, :, None]).sum(1)
     N = (vn[t] * bary[:, :, None]).sum(1)
     N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
-    flow = np.zeros((n, 3))
-    flow[:, 0] = 0.5 * np.sign(P[:, 0] - float(np.median(co[dens > 0, 0])) if (dens > 0).any() else P[:, 0])
-    flow[:, 1] = 0.3
-    flow[:, 2] = -0.8
-    T = flow - (flow * N).sum(1, keepdims=True) * N
+    on = co[dens > 0.0]
+    x0 = float(np.median(on[:, 0]))
+    f = flow(P, x0, float(np.abs(on[:, 0] - x0).max()), float(on[:, 2].min()), float(on[:, 2].max()))
+    T = f - (f * N).sum(1, keepdims=True) * N
     T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-9)
     B = np.cross(N, T)
-    ang = rng.normal(0.0, np.radians(28.0), n)
+    # 向きのうねり(となりの毛とはそろい、顔の上でゆるく変わる)と、1 本ごとのずれ
+    ph = rng.random(2) * 6.283
+    ang = (0.20 * np.sin(P @ np.array([190.0, 60.0, 150.0]) + ph[0])
+           + 0.14 * np.sin(P @ np.array([-400.0, 130.0, 560.0]) + ph[1]) + rng.normal(0.0, np.radians(12.0), n))
     T = T * np.cos(ang)[:, None] + B * np.sin(ang)[:, None]
     B = np.cross(N, T)
-    elev = np.radians(np.clip(rng.normal(30.0, 9.0, n), 10.0, 55.0))
+    elev = np.radians(np.clip(rng.normal(22.0, 8.0, n), 8.0, 45.0))
     length = np.clip(rng.lognormal(np.log(sp["length"]), 0.38, n), 0.3 * sp["length"], 2.6 * sp["length"])
     length = length * (0.75 + 0.5 * dens[t].mean(1) / max(float(dens.max()), 1e-6))     # 密な所(頬・顎)は長め
-    curl = rng.normal(0.0, 0.22, n)
+    curl = rng.normal(0.0, 0.3, n)
     s = np.linspace(0.0, 1.0, POINTS)[None, :, None]
     pts = (P[:, None, :] - N[:, None, :] * 2e-5
            + length[:, None, None] * (T[:, None, :] * (s * np.cos(elev)[:, None, None])
