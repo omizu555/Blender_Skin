@@ -1,5 +1,6 @@
 """SkinC の画面(3D ビューの横の欄「Skin C」)。"""
 import bpy
+from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty
 
 from . import api, fuzz, pack, params, zones
@@ -11,12 +12,22 @@ def _master_of(s):
     return {k: getattr(s, k) for k in params.MASTER}
 
 
-def _on_change(self, context):
+def _on_change(self, context, key=None):
+    """画面のつまみが動いたとき、肌に書く。key は動いたつまみの名前(None なら全部。プリセットを選んだとき)。
+
+    動いたつまみだけを書く。画面のつまみが肌の値と食い違っていても(台本で付けた肌)、ほかのつまみの値まで肌に
+    書かない。書いた後は、api.update が画面のつまみを肌の値に合わせる(sync)。"""
     if _lock[0]:
         return
     obj = self.id_data
     if obj is not None and obj.type == "MESH" and api.skin_material(obj) is not None:
-        api.update(obj, **_master_of(self))
+        api.update(obj, **(_master_of(self) if key is None else {key: getattr(self, key)}))
+
+
+def _changer(key):
+    def fn(self, context):
+        _on_change(self, context, key)
+    return fn
 
 
 def _on_fuzz(self, context):
@@ -26,10 +37,59 @@ def _on_fuzz(self, context):
     obj = self.id_data
     if obj is None or obj.type != "MESH" or api.skin_material(obj) is None:
         return
-    if self.fuzz:
-        api.apply(obj, hair=True, **_master_of(self))
-    else:
-        fuzz.remove(obj)
+    api.set_hair(obj, self.fuzz)
+
+
+def sync(obj):
+    """画面のつまみ(obj.skin_c)を、付いている肌の値に合わせる。値を変えたら True。
+
+    台本(api.apply、api.update)で付けた肌や、拡張機能を登録していない Blender で保存したファイルの肌は、画面の
+    つまみと値が違う。api.apply と api.update の終わりと、ファイルを開いた後(_on_load)に呼ばれる。"""
+    s = getattr(obj, "skin_c", None)
+    if s is None or obj.type != "MESH":
+        return False
+    mat = api.skin_material(obj)
+    if mat is None:
+        return False
+    st = api.get_state(mat)
+    m = {**params.MASTER, **st.get("master", {})}
+    hair = st.get("hair")
+    if hair is None:
+        # 前の版で付けた肌には、うぶ毛の印が無い。毛の物体があれば入り。無くて、生える場所の属性がある体は切り
+        hair = fuzz.find(obj) is not None or obj.data.attributes.get(fuzz.DENSITY_ATTR) is None
+    changed = False
+    prev, _lock[0] = _lock[0], True
+    try:
+        for k in params.MASTER:
+            lo, hi = params.MASTER_RANGE.get(k, (0.0, 1.0))
+            v = min(hi, max(lo, float(m[k])))
+            if abs(getattr(s, k) - v) > 1e-5 * max(1.0, abs(v)):
+                setattr(s, k, v)
+                changed = True
+        if s.fuzz != bool(hair):
+            s.fuzz = bool(hair)
+            changed = True
+    finally:
+        _lock[0] = prev
+    return changed
+
+
+def sync_all():
+    """今のファイルの、肌の付いた物体すべての画面のつまみを合わせる。返り値は値を変えた物体の数。"""
+    return sum(1 for obj in bpy.data.objects if obj.type == "MESH" and sync(obj))
+
+
+@persistent
+def _on_load(*_args):
+    sync_all()
+
+
+def _sync_later():
+    """拡張機能を有効にした後の最初の空き時間に、開いているファイルの肌へ画面のつまみを合わせる
+    (登録の最中は、Blender がデータの読み書きを止めていることがある)。"""
+    if hasattr(bpy.types.Object, "skin_c"):
+        sync_all()
+    return None
 
 
 def _on_preset(self, context):
@@ -50,7 +110,7 @@ def _fprop(key, **kw):
     lo, hi = params.MASTER_RANGE.get(key, (0.0, 1.0))
     sub = "FACTOR" if (lo, hi) == (0.0, 1.0) else "NONE"
     return FloatProperty(name=params.MASTER_LABELS[key], default=params.MASTER[key], min=lo, max=hi, subtype=sub,
-                         update=_on_change, **kw)
+                         update=_changer(key), **kw)
 
 
 class SkinCSettings(bpy.types.PropertyGroup):
@@ -92,6 +152,7 @@ class SKINC_OT_apply(bpy.types.Operator):
     def execute(self, context):
         obj = _target(context)
         slot = obj.active_material_index if obj.data.materials else 0
+        sync(obj)                                             # 付け直すとき、画面が肌の値と食い違っていたら、肌の値を取る
         api.apply(obj, slots=[slot], hair=obj.skin_c.fuzz, **_master_of(obj.skin_c))
         n = len(zones.ensure(obj))
         self.report({"INFO"}, f"肌を付けました(場所の重み {n} 個{'' if n else '。この形は自動で作れません'})")
@@ -145,8 +206,7 @@ class SKINC_OT_reset_detail(bpy.types.Operator):
         return obj is not None and api.skin_material(obj) is not None
 
     def execute(self, context):
-        obj = _target(context)
-        api.update(obj, reset=True, **_master_of(obj.skin_c))
+        api.update(_target(context), reset=True)
         return {"FINISHED"}
 
 
@@ -219,9 +279,17 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Object.skin_c = PointerProperty(type=SkinCSettings)
+    if _on_load not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_on_load)
+    if not bpy.app.timers.is_registered(_sync_later):
+        bpy.app.timers.register(_sync_later, first_interval=0.0)
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_sync_later):
+        bpy.app.timers.unregister(_sync_later)
+    if _on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load)
     del bpy.types.Object.skin_c
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

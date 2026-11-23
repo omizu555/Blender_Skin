@@ -133,6 +133,76 @@ class TestRegister(unittest.TestCase):
             skin_c.unregister()
         self.assertFalse(hasattr(bpy.types.Object, "skin_c"))
 
+    def test_panel_follows_script(self):
+        """台本(api.apply、api.update)で付けた肌の値が、画面のつまみ(obj.skin_c)に映る。映らないと、画面でつまみを
+        1 つ動かしたとたんに、ほかのつまみの値(画面の既定)まで肌に書かれて、年齢や肌の色が既定へ戻る。"""
+        reset()
+        skin_c.register()
+        try:
+            ob = make_sphere()
+            api.apply(ob, age=75, tone=0.8, sex=1.0, hair=False)
+            s = ob.skin_c
+            self.assertAlmostEqual(s.age, 75.0, places=4)
+            self.assertAlmostEqual(s.tone, 0.8, places=4)
+            self.assertAlmostEqual(s.sex, 1.0, places=4)
+            self.assertFalse(s.fuzz)                            # うぶ毛なしで付けたことも映る
+            gn = api.group_node(api.skin_material(ob))
+            mel = gn.inputs["Melanin"].default_value
+            s.oil = 0.6                                         # 画面でつまみを 1 つ動かす
+            st = api.get_state(api.skin_material(ob))["master"]
+            self.assertAlmostEqual(st["age"], 75.0, places=4)   # ほかのつまみは変わらない
+            self.assertAlmostEqual(st["tone"], 0.8, places=4)
+            self.assertAlmostEqual(st["oil"], 0.6, places=4)
+            self.assertAlmostEqual(gn.inputs["Melanin"].default_value, mel, places=5)
+            api.update(ob, age=40)
+            self.assertAlmostEqual(s.age, 40.0, places=4)
+            bpy.ops.skin_c.apply()                              # 「肌を付け直す」でも、台本の値のまま
+            st = api.get_state(api.skin_material(ob))["master"]
+            self.assertAlmostEqual(st["age"], 40.0, places=4)
+            self.assertAlmostEqual(st["tone"], 0.8, places=4)
+        finally:
+            skin_c.unregister()
+
+    def test_panel_out_of_sync_changes_one_knob(self):
+        """画面のつまみが肌の値と食い違っていても(拡張機能を登録する前に台本で付けた肌)、画面でつまみを動かすと、
+        動かしたつまみだけが変わり、画面のほかのつまみは肌の値になる。"""
+        reset()
+        ob = make_sphere()
+        api.apply(ob, age=62, tone=0.55, hair=False)            # 登録の前なので、画面のつまみ(obj.skin_c)は無い
+        skin_c.register()
+        try:
+            s = ob.skin_c
+            self.assertAlmostEqual(s.age, params.MASTER["age"], places=4)     # 画面は既定のまま(食い違い)
+            s.blood = 0.7
+            st = api.get_state(api.skin_material(ob))["master"]
+            self.assertAlmostEqual(st["age"], 62.0, places=4)
+            self.assertAlmostEqual(st["tone"], 0.55, places=4)
+            self.assertAlmostEqual(st["blood"], 0.7, places=4)
+            self.assertAlmostEqual(s.age, 62.0, places=4)
+            self.assertAlmostEqual(s.tone, 0.55, places=4)
+        finally:
+            skin_c.unregister()
+
+    def test_panel_follows_saved_file(self):
+        """拡張機能を登録していない Blender で肌を付けて保存したファイルを開くと、画面のつまみが肌の値になる
+        (台本で作った場面を、人が開いて画面で直すときの道)。"""
+        reset()
+        ob = make_sphere()
+        api.apply(ob, age=62, tone=0.55, sex=1.0, hair=False)
+        path = str(Path(tempfile.gettempdir()) / "skin_c_panel_test.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+        reset()
+        skin_c.register()
+        try:
+            bpy.ops.wm.open_mainfile(filepath=path)
+            s = bpy.data.objects["Ball"].skin_c
+            self.assertAlmostEqual(s.age, 62.0, places=4)
+            self.assertAlmostEqual(s.tone, 0.55, places=4)
+            self.assertAlmostEqual(s.sex, 1.0, places=4)
+            self.assertFalse(s.fuzz)
+        finally:
+            skin_c.unregister()
+
 
 class TestApply(unittest.TestCase):
     def setUp(self):

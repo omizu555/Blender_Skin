@@ -6,6 +6,9 @@
     api.set_inputs(obj, {"Pores": 1.5})                 # 下の段(節点グループの入力)を直に変える
     api.remove(obj)                                     # 元の材質に戻す(うぶ毛も消す)
     api.apply(obj, age=45, hair=False)                  # うぶ毛(細い毛の物体)を生やさない
+    api.set_hair(obj, True)                             # 付いている肌の、うぶ毛だけを生やす・消す
+
+拡張機能を登録してあれば、ここで付けた値は画面のつまみ(obj.skin_c)にも映る(ui.sync)。
 """
 import json
 
@@ -166,14 +169,29 @@ def _hand_edits(mat):
     return out
 
 
-def _apply_state(obj, mat, master, overrides):
+def _apply_state(obj, mat, master, overrides, hair=None):
+    """上の段のつまみ master と個別の直し overrides から入力の値を決めて材質に入れ、材質の独自の欄に書き残す。
+    hair は、うぶ毛を生やすかどうか(None なら前の値のまま)。"""
     vals = params.derive(master)
     vals.update(overrides)
     vals["Scale"] = _unit(obj)
     set_inputs(mat, vals)
     applied = {k: round(float(v), 6) for k, v in vals.items() if isinstance(v, (int, float))}
-    mat[PROP] = json.dumps({"master": master, "overrides": overrides, "applied": applied})
+    st = {"master": master, "overrides": overrides, "applied": applied}
+    if hair is None:
+        hair = get_state(mat).get("hair")
+    if hair is not None:
+        st["hair"] = bool(hair)
+    mat[PROP] = json.dumps(st)
     return vals
+
+
+def _sync_panel(obj):
+    """画面のつまみ(拡張機能を登録したときだけある obj.skin_c)を、今の肌の値に合わせる。合わせないと、台本で付けた
+    肌を人が画面で直すときに、つまみを 1 つ動かしただけで、ほかのつまみの値(画面の既定)まで肌に書かれてしまう。"""
+    if hasattr(bpy.types.Object, "skin_c"):
+        from . import ui                                    # ui は api を読むので、ここで読む
+        ui.sync(obj)
 
 
 def apply(obj, preset=None, slots=None, make_zones=True, overrides=None, hair=True, **master):
@@ -211,11 +229,12 @@ def apply(obj, preset=None, slots=None, make_zones=True, overrides=None, hair=Tr
     write_rest(obj)
     ov = {**get_state(mat).get("overrides", {}), **_hand_edits(mat)}
     ov.update(overrides or {})
-    vals = _apply_state(obj, mat, m, ov)
+    vals = _apply_state(obj, mat, m, ov, hair=bool(hair))
     if hair:
         fuzz.build(obj, m, vals)
     else:
         fuzz.remove(obj)
+    _sync_panel(obj)
     return mat
 
 
@@ -233,7 +252,26 @@ def update(obj, overrides=None, reset=False, **master):
     ov.update(overrides or {})
     vals = _apply_state(obj, mat, m, ov)
     fuzz.update(obj, m, vals)
+    _sync_panel(obj)
     return vals
+
+
+def set_hair(obj, on):
+    """付いている肌の、うぶ毛だけを生やす(on が真)か消す。上の段のつまみと、模様の位置は変えない。"""
+    mat = skin_material(obj)
+    if mat is None:
+        raise ValueError("SkinC の肌が付いていません(先に apply)")
+    st = get_state(mat)
+    if on:
+        zones.ensure(obj)                                   # 生える場所の属性(hm08 の素体は自動)
+        m = {**params.MASTER, **st.get("master", {})}
+        vals = {**params.derive(m), **st.get("overrides", {}), **_hand_edits(mat)}
+        fuzz.build(obj, m, vals)
+    else:
+        fuzz.remove(obj)
+    st["hair"] = bool(on)
+    mat[PROP] = json.dumps(st)
+    _sync_panel(obj)
 
 
 def remove(obj):

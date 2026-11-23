@@ -93,11 +93,16 @@ mat = api.apply(obj, preset="old_dark")             # プリセットから
 mat = api.apply(obj, age=30, hair=False)            # うぶ毛を生やさない
 api.update(obj, age=70, freckles=0.5)               # つまみを変える
 api.set_inputs(obj, {"Pores": 1.5, "Oil": 0.6})     # 材質の入力を直に変える
+api.set_hair(obj, False)                            # うぶ毛だけを消す(True で生やす)
 api.remove(obj)                                     # 元の材質に戻す
 ```
 
 つまみの名前は `age`、`tone`、`sex`、`blood`、`warmth`、`oil`、`freckles`、`moles`、`sun`、`blemish`、`smooth`、`seed` である。
 プリセットの名前は `skin_c/params.py` の `PRESETS` にある。
+
+台本で付けた年齢や肌の色は、画面のつまみにも映る。
+台本で作って保存した場面を開き、続きを画面のつまみで直せる。
+`api.apply` は、渡さなかったつまみを既定の値に戻す。付いている肌の一部だけを変えるときは `api.update` を使う。
 
 ## 気をつけること
 
