@@ -230,8 +230,8 @@ def derive(master=None, **kw):
     out["Blood"] = blood + 0.10 * (float(m["blood"]) - 0.5) + 0.01 * sex
     out["Warmth"] = float(m["warmth"]) + 0.25 * old + 0.15 * _ramp(tone, 0.2, 0.45) * (1.0 - dark) + 0.4 * dark
     # 濃い肌は灰色にくすんで見えやすいので、彩度を足す。1.2 倍では「橙色に寄って彩度が高い」「橙みを抑える」と
-    # 言われた(確かめ役 r3_2 の 2 人とも)
-    out["Saturation"] = 1.0 + 0.12 * dark
+    # 言われ(確かめ役 r3_2 の 2 人とも)、1.12 倍では頬から顎が「灰色にくすむ」と言われた(r3_3)
+    out["Saturation"] = 1.0 + 0.15 * dark
     out["Tone Variation"] = (0.2 + 0.3 * _ramp(age, 25, 75) + 0.3 * float(m["sun"]) + 0.15 * dark) * (1.0 - 0.6 * smooth)
     # 子どもの肌は、むらが少ない(子どもで増やすと、赤みが斑になって発疹に見えた。依頼者の一覧の絵の 8 歳)
     out["Mottle"] = (0.36 + 0.18 * _ramp(age, 30, 75) - 0.12 * child + 0.3 * float(m["blemish"])) * (1.0 - 0.6 * smooth)
