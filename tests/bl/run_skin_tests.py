@@ -156,6 +156,10 @@ class TestRegister(unittest.TestCase):
             self.assertAlmostEqual(gn.inputs["Melanin"].default_value, mel, places=5)
             api.update(ob, age=40)
             self.assertAlmostEqual(s.age, 40.0, places=4)
+            s.preset = "young_dark"                             # 画面でプリセットを選ぶと、名前が残る
+            self.assertEqual(s.preset, "young_dark")
+            api.update(ob, age=40, tone=0.8)                    # 台本で値を変えると、プリセットの表示は外れる
+            self.assertEqual(s.preset, "NONE")
             bpy.ops.skin_c.apply()                              # 「肌を付け直す」でも、台本の値のまま
             st = api.get_state(api.skin_material(ob))["master"]
             self.assertAlmostEqual(st["age"], 40.0, places=4)

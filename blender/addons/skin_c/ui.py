@@ -69,6 +69,8 @@ def sync(obj):
         if s.fuzz != bool(hair):
             s.fuzz = bool(hair)
             changed = True
+        if changed and s.preset != "NONE":
+            s.preset = "NONE"                               # 画面の外で値が変わった。前に選んだプリセットの名前を残さない
     finally:
         _lock[0] = prev
     return changed
