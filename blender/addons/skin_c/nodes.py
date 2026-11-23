@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 28
+VERSION = 29
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -137,11 +137,13 @@ class Graph:
         return self.math("MINIMUM", a, b)
 
     def mix(self, t, a, b):
-        n = self.node("ShaderNodeMix", data_type="FLOAT", clamp_factor=True)
-        self.put(n.inputs[0], t)
-        self.put(n.inputs[2], a)
-        self.put(n.inputs[3], b)
-        return n.outputs[0]
+        """a と b を、割合 t(0〜1 に収める)で混ぜる: a + (b − a) t。
+
+        Mix 節点は使わない。Blender は、割合が定数(つながっていない入力や、定数だけから計算した値)でちょうど 0 か 1 の
+        Mix(数とベクトル)を省いて、別のシェーダーを作る。つまみを動かして、ある入力が 0 や 1 をまたぐたびに、EEVEE の
+        組み立て直し(1 回 約 10 秒。その間は肌が白い)が起きた(肌の色 0.22 → 0.9、年齢 22 → 8 など)。数の節点だけで
+        作れば、どの値でも同じシェーダーになる。色の Mix(mixc)は省かれないので、そのまま使う。"""
+        return self.madd(self.clamp01(t), self.sub(b, a), a)
 
     def mixc(self, t, a, b, blend="MIX"):
         n = self.node("ShaderNodeMix", data_type="RGBA", blend_type=blend, clamp_factor=True)
@@ -151,11 +153,8 @@ class Graph:
         return n.outputs[2]
 
     def mixv(self, t, a, b):
-        n = self.node("ShaderNodeMix", data_type="VECTOR", clamp_factor=True)
-        self.put(n.inputs[0], t)
-        self.put(n.inputs[4], a)
-        self.put(n.inputs[5], b)
-        return n.outputs[1]
+        """ベクトル a と b を、割合 t(0〜1 に収める)で混ぜる: a + (b − a) t(Mix 節点を使わない理由は mix と同じ)。"""
+        return self.vmath("ADD", a, self.vmath("SCALE", self.vmath("SUBTRACT", b, a), scale=self.clamp01(t)))
 
     def smooth(self, x, e0, e1):
         """e0 で 0、e1 で 1 のなめらかな段(e0 > e1 なら逆向き)。"""
@@ -1006,7 +1005,10 @@ def build_group(name=GROUP):
     # 濃い肌では、広い照りを肌の色へ寄せる。暗い肌の上の白い広い照りは、前からの弱い光でも灰紫の粉に見えた(照りを
     # 切ると消えた。確かめ役 i06〜r2_4「向かって左側の灰紫のくすみ」)。広い照りには、表皮の浅い所で散って戻る光も
     # 入っていて、その光はメラニンの色が付く。鋭い照り(皮脂の膜)は白いまま
-    G.put(b.inputs["Specular Tint"], G.mixc(G.mul(darkf, 0.85), (1.0, 1.0, 1.0, 1.0), (1.0, 0.70, 0.52, 1.0)))
+    # 明るい肌の側を、ちょうど白(1, 1, 1)にしない。この色は入力(メラニン)だけから決まる定数で、Blender は
+    # Principled BSDF の照りの色が白かどうかでシェーダーの作りを変える。ちょうど白だと、肌の色のつまみが濃い側へ
+    # 入ったとき(メラニン 0.62 を超えたとき)に、EEVEE の組み立て直し(約 10 秒。その間は肌が白い)が起きた
+    G.put(b.inputs["Specular Tint"], G.mixc(G.mul(darkf, 0.85), (1.0, 0.9995, 0.999, 1.0), (1.0, 0.70, 0.52, 1.0)))
     G.put(b.inputs["Roughness"], rough)
     G.put(b.inputs["Coat Weight"], coat)
     G.put(b.inputs["Coat Roughness"], G.inp("Oil Roughness"))

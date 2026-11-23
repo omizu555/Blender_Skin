@@ -133,6 +133,7 @@ api.remove(obj)                                     # 元の材質に戻す
 - Blender の中: `"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python-exit-code 1 -P tests/bl/run_skin_tests.py`
 - 見た目の確かめ: `python tools/skin_c/verify.py --tag <名前>`（6 人の頭を描き、新しく立ち上げた Claude に採点してもらう）
 - 前の版との比べ: `python tools/skin_c/verify.py --tag <名前> --ab <前の名前> --repeat 2`（どちらが新しいかを伏せて、2 人の確かめ役に同時に見比べてもらう）
+- つまみを動かしても 3D ビューの肌が白くならないこと: `python tools/skin_c/shader_probe.py`（値によって EEVEE がシェーダーを組み立て直さないかを、描画の時間で確かめる。40 秒ほど）
 
 ## 年齢と肌の色の一覧を作る
 

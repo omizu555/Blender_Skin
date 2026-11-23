@@ -290,6 +290,14 @@ class TestApply(unittest.TestCase):
         self.assertEqual(outs, ["BSDF", "Height", "Albedo", "Roughness", "Normal"])
         self.assertEqual(g.get("skin_c_version"), nodes.VERSION)
 
+    def test_no_value_dependent_shader(self):
+        """節点グループに、数とベクトルの Mix 節点を使わない。Blender は、割合が定数(つながっていない入力や、定数だけ
+        から計算した値)でちょうど 0 か 1 の Mix を省いて、別のシェーダーを作る。肌の色を 0.22 → 0.9、年齢を 22 → 8 と
+        動かしたときに、EEVEE の組み立て直し(1 回 約 10 秒。その間は肌が白い)が起きた。色の Mix は省かれない。"""
+        g = nodes.ensure_group()
+        bad = [n.name for n in g.nodes if n.bl_idname == "ShaderNodeMix" and n.data_type != "RGBA"]
+        self.assertEqual(bad, [])
+
     def test_attributes_and_links(self):
         mat = api.apply(self.ob, age=30, tone=0.3)
         me = self.ob.data
