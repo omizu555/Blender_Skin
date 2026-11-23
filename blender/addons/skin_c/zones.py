@@ -191,11 +191,13 @@ def beard_density(co, lips, ears, body=None):
     neck = _smooth((z - 1.388) / 0.040)                               # 首の下へ薄れる
     area = below * neck * front
     # 鼻の下(小鼻の付け根から上唇の縁まで)と、下唇の下から顎の先まで
-    must = _win(z, 1.487, 1.5035, 0.0035) * _win(ax, 0.0, 0.026, 0.008) * _smooth((-0.118 - y) / 0.02)
+    # 横は、口角の外へ 13 mm かけて薄れる(8 mm では、ほうれい線の所で「青灰の帯の縁が硬い」「帯が縦に区切れる」と
+    # 言われた。確かめ役 r3_4)
+    must = _win(z, 1.487, 1.5035, 0.0035) * _win(ax, 0.0, 0.027, 0.013) * _smooth((-0.118 - y) / 0.02)
     chin = _win(z, 1.434, 1.470, 0.008) * _win(ax, 0.0, 0.026, 0.014) * _smooth((-0.095 - y) / 0.03)
     jaw = _win(z, 1.425, 1.462, 0.012) * _smooth((-0.03 - y) / 0.04)        # 顎の線と顎の下
     mouth = np.exp(-0.5 * ((ax / 0.036) ** 2 + ((z - 1.478) / 0.020) ** 2))    # 口のまわり(口角の外と下唇の下)
-    dens = np.clip(0.38 + 0.62 * np.maximum(np.maximum(chin, 0.9 * jaw), 0.8 * mouth), 0.0, 1.0)
+    dens = np.clip(0.38 + 0.62 * np.maximum(np.maximum(chin, 0.9 * jaw), 0.9 * mouth), 0.0, 1.0)
     d = np.maximum(area * dens, must)
     nostril = np.exp(-0.5 * ((x / 0.016) ** 2 + ((z - 1.510) / 0.0035) ** 2)) * _smooth((-y - 0.12) / 0.01)
     d = (d * (1.0 - np.clip(2.0 * lips, 0.0, 1.0)) * (1.0 - np.clip(ears, 0.0, 1.0))

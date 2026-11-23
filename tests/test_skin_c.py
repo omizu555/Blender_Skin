@@ -251,7 +251,8 @@ class TestParams(unittest.TestCase):
         self.assertGreater(params.derive(age=70, tone=0.22)["Under Eye"], young["Under Eye"] + 0.25)
         self.assertLess(params.derive(age=22, tone=0.8)["Under Eye"], 0.5 * young["Under Eye"])
         self.assertGreater(young["Flush"], 0.54)
-        self.assertGreater(young["Flush"], adult["Flush"] + 0.08)
+        self.assertGreater(young["Flush"], adult["Flush"] + 0.05)
+        self.assertGreater(params.derive(age=45, tone=0.12)["Flush"], 0.47)       # 40 代は、血色が弱すぎると蝋に見える
         self.assertGreater(young["Redness Spots"], adult["Redness Spots"] + 0.1)
         self.assertLess(young["Redness Spots"], 0.3)
         m45 = params.derive(age=45, tone=0.12, sun=0.4)
