@@ -41,6 +41,8 @@ def set_viewport(body, shading):
     import bpy
     for o in bpy.data.objects:
         o.select_set(False)
+        if o.type == "ARMATURE":                        # 骨の線が顔の前を横切るので、3D ビューでは隠す(動きには効いたまま)
+            o.hide_set(True)
     body.select_set(True)
     bpy.context.view_layer.objects.active = body
     n = 0
@@ -55,6 +57,8 @@ def set_viewport(body, shading):
                 space.shading.use_scene_lights = True             # マテリアルプレビューでも、場面の光と背景で見る
                 space.shading.use_scene_world = True
                 space.show_region_ui = True                       # N キーの欄を開いておく
+                space.overlay.show_extras = False                 # 光やカメラの線が顔の前を横切るので、出さない
+                space.overlay.show_relationship_lines = False
                 if space.region_3d is not None:
                     space.region_3d.view_perspective = "CAMERA"
                 n += 1
