@@ -147,6 +147,60 @@ class TestRegister(unittest.TestCase):
         self.assertEqual(ui.tone_name(0.8), "濃い褐色")
         self.assertEqual(ui.tone_name(1.0), "とても濃い")
 
+    def test_panel_draw_runs(self):
+        """画面の描画(SKINC_PT_main.draw)が、物体なし・肌なし・肌あり・細かい設定を開いた状態で、落ちずに終わる。
+        Blender の画面が無くても確かめられるように、layout の代わりに、呼ばれた中身を書き留めるだけの物を渡す。"""
+        from types import SimpleNamespace
+
+        from skin_c import ui
+
+        class Lay:
+            def __init__(self, log):
+                self.log = log
+
+            def _sub(self, *a, **k):
+                return Lay(self.log)
+
+            column = row = box = split = _sub
+
+            def label(self, text="", **k):
+                self.log.append(("label", text))
+
+            def prop(self, data, name, text=None, **k):
+                getattr(data, name)                             # 欄が実際にある
+                self.log.append(("prop", name, text))
+
+            def operator(self, idname, text=None, **k):
+                self.log.append(("op", idname, text))
+                return SimpleNamespace()
+
+        def draw(obj):
+            log = []
+            ui.SKINC_PT_main.draw(SimpleNamespace(layout=Lay(log)), SimpleNamespace(object=obj))
+            return log
+
+        reset()
+        skin_c.register()
+        try:
+            self.assertEqual(draw(None), [("label", "メッシュを選んでください")])
+            ob = make_sphere()
+            self.assertIn(("op", "skin_c.apply", "肌を付ける"), draw(ob))
+            api.apply(ob, age=40, tone=0.33)
+            log = draw(ob)
+            self.assertIn(("prop", "tone", "肌の色(明るい中間)"), log)
+            self.assertIn(("op", "skin_c.apply", "肌を付け直す"), log)
+            self.assertIn(("label", "場所の重みがありません"), log)       # 球には場所の重みが無い
+            self.assertNotIn(("op", "skin_c.reset_detail", None), log)   # 細かい設定は閉じている
+            ob.skin_c.show_detail = True
+            log = draw(ob)
+            shown = [e[2] for e in log if e[0] == "prop" and e[1] == "default_value"]
+            want = [i[6] for i in params.INPUTS if i[5] not in ("Zones", "Setup")]
+            self.assertIn("頬・鼻・耳の赤み", shown)
+            self.assertGreater(len(shown), 30)
+            self.assertLessEqual(set(shown), set(want))
+        finally:
+            skin_c.unregister()
+
     def test_panel_follows_script(self):
         """台本(api.apply、api.update)で付けた肌の値が、画面のつまみ(obj.skin_c)に映る。映らないと、画面でつまみを
         1 つ動かしたとたんに、ほかのつまみの値(画面の既定)まで肌に書かれて、年齢や肌の色が既定へ戻る。"""
