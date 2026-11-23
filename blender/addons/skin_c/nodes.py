@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 30
+VERSION = 31
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -431,6 +431,12 @@ def build_group(name=GROUP):
     # 深さは Wrinkles に比例より少し急に増やす(0.65 + 0.6 × Wrinkles 倍。75 歳の顔が 65 歳に見えた。確かめ役 r2_3)
     wamt = G.mul(G.smooth(wlvl, won, G.add(won, 0.5)), G.inp("Wrinkles"), G.madd(G.inp("Wrinkles"), 0.6, 0.65),
                  ww, line_depth, drop, wbreak, walong)
+    # 溝の幅を 1 本の中で変える: 線に沿って 7 mm の雑音で 0.7〜1.3 倍、浅い所(線の端、途切れる所)は 0.7 倍まで
+    # 細くする(端が細く消える)。端から端まで同じ幅の溝は「彫った溝のように幅が一定」「同じ太さの彫り線」と言われ
+    # 続けた(確かめ役 r2_5〜r3_8)。溝の形(なだらかな段の底に細い折れ目)は変えない(底の尖った谷だけにすると、
+    # 「幅のない細い線で、ひっかき傷」と言われた。r3_5)
+    half = G.mul(half, G.mix(wk, 1.0, G.madd(G.noise(G.offset(pl, (57.0, 9.0, 81.0)), 1 / 7.0, 1.0, 0.5), 0.6, 0.7)),
+                 G.madd(G.smooth(wamt, 0.03, 0.4), 0.3, 0.7))
     # 溝の形: やわらかい広い溝の底に、細く鋭い折れ目を足す。広い溝だけ(底が丸い)だと、太い紐・血管・彫った溝に見えた
     # (確かめ役 i06、i07、r2_1)。細い折れ目だけにすると、顔全体の構図で、肌に鉛筆で引いた線に見えた(肌の中で散る光が
     # 浅い広いくぼみの陰を消すので、広い溝の陰は色でも足す)。折れ目は深いしわにだけ出す(浅いしわの細い折れ目は、
@@ -452,7 +458,10 @@ def build_group(name=GROUP):
                  G.mul(ridge, wbase, ww, 0.08), G.mul(pad, wfold, 0.32))
     # 溝の中の陰(底の折れ目で濃く、両側へ薄れる)。広い溝を一様に暗くすると色の帯に見えた
     # 底の折れ目の暗さは 0.20 → 0.15(高齢の額の「畝の谷が、暗い茶色の線として色で描かれて見える」確かめ役 r3_5)
-    wshade = G.add(G.mul(G.add(G.mul(crease, 0.15), G.mul(groove, groove, 0.18)), G.mn(wamt, 1.0)),
+    # 塗りの陰は、さらに 4 割に(折れ目 0.15 → 0.06、溝 0.18 → 0.072)。その分、溝の中に散らない拡散を混ぜて、壁の向きの
+    # 明暗で見せる(材質の節の Subsurface Weight の説明)。額・目尻・口の横・首のしわの見え方の量(1〜7 画素の明暗の
+    # 強さ)は、光の側でも影の側でも前の ±5% に収まる(tmp/skin_c/r3/wr_sides.py)
+    wshade = G.add(G.mul(G.add(G.mul(crease, 0.06), G.mul(groove, groove, 0.072)), G.mn(wamt, 1.0)),
                    G.mul(G.smooth(ws, -0.42, 0.02), G.smooth(ws, 0.06, -0.02), wfold, 0.13))
     # 小じわ: しわと同じ向きの、間隔も太さも不ぞろいな細い線(位相の 1 次元の雑音の谷)と、斜めに交わる細い線
     fn = G.node("ShaderNodeTexNoise", noise_dimensions="1D")
@@ -986,7 +995,10 @@ def build_group(name=GROUP):
     a = G.node("ShaderNodeBsdfPrincipled", subsurface_method="RANDOM_WALK_SKIN")
     a.label = "SkinC 拡散と散乱"
     G.put(a.inputs["Base Color"], base)
-    G.put(a.inputs["Subsurface Weight"], 1.0)
+    # しわの溝の中は、散らない拡散を 0.5 まで混ぜる(溝の壁の向きで明暗が付く)。肌の中で散る光は、法線だけの凹凸の
+    # 陰をほとんど出さないので、しわは塗った陰の色(wshade)でしか見えず、「しわの谷が色の線で、形の陰でない」
+    # 「溝の中が赤茶色に光る」「彫った溝」と言われ続けた(確かめ役 r3_5〜r3_8)
+    G.put(a.inputs["Subsurface Weight"], G.madd(G.smooth(wr, 0.0, 0.7), -0.5, 1.0))
     G.put(a.inputs["Subsurface Radius"], G.inp("SSS Radius"))
     # 耳は薄いので、後ろからの光で全体が橙に光る(「耳が均一なオレンジピンクで、蝋のように透けている」確かめ役 r2_4)。
     # 耳の散乱の距離を半分にする
