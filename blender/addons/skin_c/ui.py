@@ -58,7 +58,7 @@ class SkinCSettings(bpy.types.PropertyGroup):
                          items=[("NONE", "(選ばない)", "")] + [(k, v[0], "") for k, v in params.PRESETS.items()])
     age: _fprop("age", description="0〜100 歳。毛穴、きめ、しわ、しみ、血色、皮脂が変わる")
     tone: _fprop("tone", description="0 が色白、1 が色黒(メラニンの量)")
-    sex: _fprop("sex", description="0 が女性、1 が男性(毛穴と皮脂が増える)")
+    sex: _fprop("sex", description="0 が女性、1 が男性(毛穴と皮脂が増え、ひげの剃り跡が出る)")
     blood: _fprop("blood", description="0 が青白い、1 が赤ら顔")
     warmth: _fprop("warmth", description="正で黄み、負で桃色寄り")
     oil: _fprop("oil", description="0 が乾いた肌、1 が脂っぽい肌")

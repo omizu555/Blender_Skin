@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 23
+VERSION = 24
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -358,6 +358,7 @@ def build_group(name=GROUP):
     cheek, nose, forehead, chin = zin("Zone Cheek"), zin("Zone Nose"), zin("Zone Forehead"), zin("Zone Chin")
     eye, under, lipw, ear, nail = zin("Zone Eye"), zin("Zone Under Eye"), zin("Zone Lips"), zin("Zone Ear"), zin("Zone Nail")
     lip_up = zin("Zone Lip Upper")
+    beard = zin("Zone Beard")
     # 唇: 重み 0.5 が縁(肌との境)、1 が奥(口の合わせ目の側)。zones.lip_depth が作る。重みをそのまま色に使うと、
     # 唇の色が縁の外へ 2〜3 mm にじんで口紅に見えた(確かめ役 i06)。縁は、縦に長い帯と細かい雑音でずらす(まっすぐな
     # 縁は口紅の輪郭に見える)。境のぼけの幅は、若い唇で狭く(0.025)、縦じわの多い高齢の唇で広い(0.08)。
@@ -509,7 +510,7 @@ def build_group(name=GROUP):
                                               G.mul(c_grain, 0.05))))
     # 場所ごとの濃淡: 額と口のまわり(顎)は濃く、頬と鼻は明るい。濃い肌で差が大きい(濃い肌の顔が「全体が一色で、
     # 額・頬・口まわりの濃淡が足りない」と言われた。確かめ役 r2_4)
-    mel = G.add(mel, G.mul(G.inp("Tone Variation"), G.madd(darkf, 0.6, 0.4),
+    mel = G.add(mel, G.mul(G.inp("Tone Variation"), G.madd(darkf, 1.3, 0.4),
                            G.add(G.mul(forehead, 0.06), G.mul(chin, 0.05), G.mul(cheek, -0.06), G.mul(nose, -0.03))))
 
     # そばかす: 3.2 mm の升目に 1 つ、半径は乱数、頬と鼻に多い
@@ -533,7 +534,9 @@ def build_group(name=GROUP):
     zone_s = G.clamp01(G.sub(G.add(0.45, G.mul(cheek, 0.6), G.mul(forehead, 0.4)), G.add(lips, nail)))
     # 濃い肌の年齢のしみは、小さく濃い点が主(数を増やす)。大きいしみは出さない(濃い肌の頬の大きいしみが「濃い灰色の
     # 四角いスタンプ」「灰緑色の汚れ」に見えた。確かめ役 r2_2、fork1_r1_vs_r2)
-    sdens = G.mul(G.inp("Age Spots"), zone_s, G.madd(darkf, 0.6, 0.75))
+    # しみの数を 1.5 倍に(60 歳と 70 歳の男性、75 歳の女性が「しみ・色素むらが年齢のわりに少ない」と言われた。確かめ役
+    # r2_7、r2_10)。45 歳は、入力 Age Spots を下げて前と同じ数にしてある(params.derive)
+    sdens = G.mul(G.inp("Age Spots"), zone_s, G.madd(darkf, 0.7, 1.1))
     spresent = G.smooth(s1, sdens, G.sub(sdens, 0.1))
     srad = G.madd(s2, 0.17, 0.07)
     sedge = G.madd(G.noise(G.offset(P, (19.0, 3.0, 57.0)), 1 / 0.9, 3.0, 0.65), 0.2, -0.1)
@@ -541,7 +544,7 @@ def build_group(name=GROUP):
     mel = G.add(mel, G.mul(spot, G.madd(G.mul(s3, s3), 0.13, 0.03)))
     vl = G.voronoi(G.offset(G.offset(P, G.vmath("SCALE", warp2, scale=1.6)), (3.0, 87.0, 51.0)), 1 / 19.0)
     l1, l2, l3 = G.sep(vl.outputs["Color"])
-    ldens = G.mul(G.inp("Age Spots"), zone_s, 0.55)
+    ldens = G.mul(G.inp("Age Spots"), zone_s, 0.8)
     lrad = G.madd(l2, 0.16, 0.10)
     ledge = G.madd(G.noise(G.offset(P, (43.0, 9.0, 77.0)), 1 / 1.7, 3.0, 0.65), 0.22, -0.11)
     lspot = G.mul(G.smooth(G.add(vl.outputs["Distance"], ledge), lrad, G.mul(lrad, 0.45)),
@@ -551,7 +554,7 @@ def build_group(name=GROUP):
     # 増やす」確かめ役 r2_3、r2_4)
     vt = G.voronoi(G.offset(G.offset(P, G.vmath("SCALE", warp2, scale=0.5)), (41.0, 9.0, 63.0)), 1 / 4.5)
     t1, t2, t3 = G.sep(vt.outputs["Color"])
-    tdens = G.mul(G.inp("Age Spots"), zone_s, 0.5)
+    tdens = G.mul(G.inp("Age Spots"), zone_s, 0.8)
     trad = G.madd(t2, 0.13, 0.07)
     tspot = G.mul(G.smooth(G.add(vt.outputs["Distance"], G.mul(sedge, 0.5)), trad, G.mul(trad, 0.3)),
                   G.smooth(t1, tdens, G.sub(tdens, 0.1)), G.madd(t3, 0.5, 0.2))
@@ -568,6 +571,35 @@ def build_group(name=GROUP):
     # しみ・そばかす・ほくろの茶色み(色の節で掛ける)。メラニンを足すだけだと、色の表の濃い側は彩度が落ち、濃い肌の
     # しみが灰色の楕円に見えた(確かめ役 i06、i07)。表皮のメラニンの斑は黄茶に寄る
     brown = G.clamp01(G.add(G.mul(freckle, 0.5), G.mul(spot, 0.8), G.mul(lspot, 0.8), G.mul(tspot, 0.7), mole))
+
+    # ひげの剃り跡(男性): 剃ったひげは、毛穴の中の太い毛の断面(0.12〜0.2 mm の焦茶の点)、肌の下に透ける毛(点の
+    # まわりの青灰のにじみ)、毛の多い所の全体の青み(青ひげ)に見える。毛は下向きに生えるので、点は縦に少し長い。
+    # 毛は 0.5 mm の升目(縦は 1 mm)に 1 本。升目ごとの乱数で、生えるかどうか・白い毛かどうか・太さを決める。
+    # 白い毛は青みを出さず、明るい灰色の点になる(年齢とともに、焦茶の点がまばらになり青みが薄れる。濃い肌では白い点が
+    # 見える)。濃い肌は、青みの代わりに色みを変えずに暗くする(青を掛けたりメラニンを足したりすると、灰色にくすむ)
+    bamt = G.inp("Beard")
+    bgray = G.inp("Beard Gray")
+    bpatch = G.madd(G.noise(G.offset(P, (87.0, 29.0, 61.0)), 1 / 7.0, 2.0, 0.5), 1.0, 0.25)      # 密度のむら 0.25〜1.25
+    bzone = G.mul(beard, not_lips)
+    bdens = G.clamp01(G.mul(bzone, bamt, bpatch, 1.4))
+    pb = G.vmath("MULTIPLY", G.offset(P, (29.0, 53.0, 7.0)), (1.0, 1.0, 0.5))
+    vb = G.voronoi(pb, 1 / 0.5)
+    b1, b2, b3 = G.sep(vb.outputs["Color"])
+    bpres = G.smooth(b1, bdens, G.sub(bdens, 0.06))
+    bpig = G.smooth(b2, bgray, G.add(bgray, 0.06))
+    bhair = G.mul(bpres, bpig)                                     # 色のある毛
+    brad = G.madd(b3, 0.10, 0.18)                                  # 毛の半径(升目の 0.18〜0.28 = 0.09〜0.14 mm)
+    bdot = G.smooth(vb.outputs["Distance"], brad, G.mul(brad, 0.35))
+    bcore = G.mul(bdot, bhair)
+    bwhite = G.mul(bdot, bpres, G.inv(bpig))                       # 白い毛の断面(濃い肌の上で、明るい灰色の点に見える)
+    # 肌の下の毛: 毛は下向きに生えるので、点の上の側 0.3 mm ほどに、肌の下の毛が青灰に透ける(同じ升目の模様を
+    # 0.28 mm 上へずらして、ぼかして重ねる)
+    vb2 = G.voronoi(G.offset(pb, (0.0, 0.0, -0.14)), 1 / 0.5)
+    c1, c2, _c3 = G.sep(vb2.outputs["Color"])
+    bhair2 = G.mul(G.smooth(c1, bdens, G.sub(bdens, 0.06)), G.smooth(c2, bgray, G.add(bgray, 0.06)))
+    bhalo = G.mx(G.mul(G.smooth(vb.outputs["Distance"], 0.5, 0.12), bhair),
+                 G.mul(G.smooth(vb2.outputs["Distance"], 0.5, 0.12), bhair2, 0.8))
+    bshade = G.mul(bzone, bamt, G.inv(bgray), G.madd(bpatch, 0.4, 0.6))        # 全体の青み(毛の多さ x 色のある毛の割合)
 
     # 場所ごとのメラニン: 目のまわりは濃く、爪は減らす。
     # 唇のメラニンは、縁では肌のまま、奥で Lip Melanin の割合になる(縁でメラニンだけ先に減ると、明るい桃色の輪が出る)。
@@ -650,6 +682,13 @@ def build_group(name=GROUP):
     col = G.mixc(G.mul(cap, 0.7), col, (1.0, 0.62, 0.64, 1.0), blend="MULTIPLY")       # 毛細血管の赤い線
     # ほくろは焦茶に(メラニンを足すだけだと、濃い肌では色の表の端で彩度が落ち、灰緑の汚れに見えた。確かめ役 r2_2、r2_3)
     col = G.mixc(G.mul(mole, 0.8), col, (0.52, 0.36, 0.27, 1.0), blend="MULTIPLY")
+    # ひげの剃り跡: 全体の青み、毛のまわりの青灰のにじみ、毛の断面の焦茶の点、白い毛の断面の明るい灰色の点。
+    # 濃い肌は、青みでなく、色みを変えずに暗くする
+    col = G.mixc(bshade, col, G.mixc(darkf, (0.80, 0.86, 0.95, 1.0), (0.78, 0.77, 0.78, 1.0)), blend="MULTIPLY")
+    col = G.mixc(G.mul(bhalo, 0.7), col, G.mixc(darkf, (0.68, 0.75, 0.87, 1.0), (0.70, 0.69, 0.70, 1.0)),
+                 blend="MULTIPLY")
+    col = G.mixc(G.mul(bcore, G.madd(b1, 0.5, 0.65)), col, (0.19, 0.16, 0.15, 1.0), blend="MULTIPLY")
+    col = G.mixc(G.mul(bwhite, 0.45), col, (0.62, 0.58, 0.55, 1.0))
     # 目の下の青み(薄い皮膚の下の静脈)。7 mm の雑音で濃さを崩す(左右同じ形の灰色の半月に見えた。確かめ役 fork1_r1_vs_r2)
     ubreak = G.madd(G.noise(G.offset(P, (49.0, 37.0, 21.0)), 1 / 7.0, 2.0, 0.5), 0.9, 0.3)
     col = G.mixc(G.mul(under, G.inp("Under Eye"), ubreak, 0.8), col, (0.82, 0.83, 0.99, 1.0), blend="MULTIPLY")
@@ -727,7 +766,8 @@ def build_group(name=GROUP):
     h_lip = G.mul(G.add(G.mul(lip_lines, 0.045), G.mul(lip_deep, 0.065)), lip_vary, lips, G.madd(lip_core, 0.75, 0.25),
                   G.inp("Lip Lines"), -1.0)
 
-    h_macro = G.mul(G.add(h_wr, G.mul(mole, m3, 0.12)), G.inp("Bump Strength"))
+    # 濃い肌の年齢のしみは、少し盛り上がった黒褐色の小さないぼ(頬骨とこめかみに多い)
+    h_macro = G.mul(G.add(h_wr, G.mul(mole, m3, 0.12), G.mul(spot, darkf, G.madd(s3, 0.08, 0.03))), G.inp("Bump Strength"))
     height = G.add(h_macro, G.mul(G.add(h_pore, h_micro, h_fine, h_crepe, h_lip), G.inp("Bump Strength")))
     bump0 = G.node("ShaderNodeBump")
     G.put(bump0.inputs["Strength"], 1.0)
@@ -752,7 +792,7 @@ def build_group(name=GROUP):
     # ---- 照り ----
     G.section("照り")
     cav = G.clamp01(G.add(G.mul(pore, 0.9), G.mul(furrow, micro_zone, 0.25), G.mul(fine_w, G.inp("Fine Wrinkles"), 0.3),
-                          G.mul(wr, 0.6), G.mul(crepe, 0.3), G.mul(lip_cr, lips, 0.45)))
+                          G.mul(wr, 0.6), G.mul(crepe, 0.3), G.mul(lip_cr, lips, 0.45), G.mul(bcore, 0.8)))
     # 粗さと皮脂のむら(3 mm と 1.2 mm)。照りを一枚の膜にしない
     rv = G.centered(G.noise(G.offset(P, (7.0, 77.0, 13.0)), 1 / 3.2, 2.0, 0.5))
     rv2 = G.centered(G.noise(G.offset(P, (47.0, 21.0, 63.0)), 1 / 1.2, 2.0, 0.5))

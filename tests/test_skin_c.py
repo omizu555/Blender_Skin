@@ -166,7 +166,36 @@ class TestParams(unittest.TestCase):
     def test_zone_attr_names(self):
         self.assertEqual(params.ZONE_ATTR["Zone Under Eye"], "skc_under_eye")
         self.assertEqual(params.ZONE_ATTR["Zone Lip Upper"], "skc_lip_upper")
-        self.assertEqual(len(params.ZONES), 10)
+        self.assertEqual(params.ZONE_ATTR["Zone Beard"], "skc_beard")
+        self.assertEqual(len(params.ZONES), 11)
+
+    def test_beard_rules(self):
+        """ひげの剃り跡: 男性の 10 代後半から出る。女性と子どもには出ない。白い毛は年齢で増え、濃い肌は 5 年遅い。"""
+        man, woman, boy = params.derive(age=30, sex=1.0), params.derive(age=30, sex=0.0), params.derive(age=10, sex=1.0)
+        self.assertGreater(man["Beard"], 0.8)
+        self.assertEqual(woman["Beard"], 0.0)
+        self.assertEqual(boy["Beard"], 0.0)
+        self.assertLess(params.derive(age=30, sex=1.0, smooth=1.0)["Beard"], 0.5 * man["Beard"])
+        self.assertEqual(man["Beard Gray"], 0.0)
+        gray = [params.derive(age=a, sex=1.0, tone=0.2)["Beard Gray"] for a in (40, 50, 60, 75, 90)]
+        self.assertTrue(all(a < b for a, b in zip(gray, gray[1:])), gray)
+        self.assertTrue(0.3 < gray[2] < 0.5 and 0.65 < gray[3] < 0.8, gray)
+        self.assertLess(params.derive(age=70, sex=1.0, tone=0.8)["Beard Gray"],
+                        params.derive(age=70, sex=1.0, tone=0.2)["Beard Gray"])
+
+    def test_color_layer_rules(self):
+        """色の層: 20 代は頬・鼻の赤みと吹き出物の跡が出る。しみは 60 代から多い(45 歳は、材質の数の倍率 1.47 を
+        掛けて前の版と同じ数)。"""
+        young, adult = params.derive(age=22, tone=0.22), params.derive(age=38, tone=0.22)
+        self.assertGreater(young["Flush"], 0.54)
+        self.assertGreater(young["Flush"], adult["Flush"] + 0.08)
+        self.assertGreater(young["Redness Spots"], adult["Redness Spots"] + 0.1)
+        self.assertLess(young["Redness Spots"], 0.3)
+        m45 = params.derive(age=45, tone=0.12, sun=0.4)
+        self.assertAlmostEqual(m45["Age Spots"] * 1.1 / 0.75, 0.26 * 0.81, delta=0.01)
+        self.assertGreater(params.derive(age=60, tone=0.36, sun=0.4)["Age Spots"], 0.45)
+        self.assertGreater(params.derive(age=75, tone=0.14, sun=0.5)["Age Spots"], 0.9)
+        self.assertGreater(params.derive(age=70, tone=0.78, sun=0.3)["Age Spots"], 0.3)
 
     def test_packs_cover_all_attributes(self):
         """材質が読む属性の詰め方: 場所の重みとしわの属性を、もれなく、3 つずつ。EEVEE の上限(14 個)に収まる。"""

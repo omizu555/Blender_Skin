@@ -1,4 +1,4 @@
-"""顔の場所の重み(頬、鼻、額、顎、目のまわり、目の下、唇、耳、爪)を、頂点グループ skc_* に書く。
+"""顔の場所の重み(頬、鼻、額、顎、目のまわり、目の下、唇、耳、爪、ひげ)を、頂点グループ skc_* に書く。
 
 材質は、頂点グループ skc_cheek などを 3 つずつ詰めた属性 skc_pk0 ...(pack.py のモディファイアが毎回詰める)で読む
 (無ければ 0 で、場所の差のない肌になる)。頂点グループなので、ウェイトペイントでそのまま塗り直せる。
@@ -166,6 +166,35 @@ def fuzz_density(co, lips, ears, body=None):
     ridge = np.exp(-0.5 * (x / 0.010) ** 2) * _smooth((z - 1.505) / 0.015) * _smooth((1.60 - z) / 0.02)
     neck = 1.0 - _smooth((z - 1.40) / 0.03)
     d = d * np.clip(0.55 + 0.8 * np.clip(cheek + jaw, 0.0, 1.0) - 0.4 * ridge, 0.0, 1.0) * (1.0 - 0.5 * neck)
+    if body is not None:
+        d = d * (body > 0.5)
+    return d.astype(np.float32)
+
+
+def beard_density(co, lips, ears, body=None):
+    """ひげの生える場所の重み(頂点ごと、0〜1。頂点グループ skc_beard)。co は元の形(hm08 の Basis)の頂点の位置、
+    lips と ears は唇と耳の重み、body は体の頂点の印(MPFB の頂点グループ body。無ければ None)。
+
+    鼻の下と顎で 1、顎の線で 0.8、頬の下半分で 0.6 ほど。頬の線(口角の外から、もみあげへ上がる線)より上へ 1.5 cm
+    ほどかけて薄れ、首は喉仏のあたりまで。唇・小鼻・耳には無い。材質は、この重みを毛の密度と青みの強さに使う
+    (入力 Beard が 0 の肌 = 女性と子どもには、何も出ない)。"""
+    x, y, z = co[:, 0], co[:, 1], co[:, 2]
+    ax = np.abs(x)
+    front = _smooth((-y - 0.025) / 0.045)                             # 耳より前
+    # 頬の線: 口角の外(横 30 mm、高さ 1.487)から、もみあげ(横 70 mm、高さ 1.530)へ上がる。その下がひげの場所
+    line = np.minimum(1.487 + 1.05 * np.clip(ax - 0.030, 0.0, None), 1.530)
+    below = _smooth((line + 0.004 - z) / 0.016)
+    neck = _smooth((z - 1.388) / 0.040)                               # 首の下へ薄れる
+    area = below * neck * front
+    # 鼻の下(小鼻の付け根から上唇の縁まで)と、下唇の下から顎の先まで
+    must = _win(z, 1.487, 1.5035, 0.0035) * _win(ax, 0.0, 0.026, 0.008) * _smooth((-0.118 - y) / 0.02)
+    chin = _win(z, 1.434, 1.470, 0.008) * _win(ax, 0.0, 0.026, 0.014) * _smooth((-0.095 - y) / 0.03)
+    jaw = _win(z, 1.425, 1.462, 0.012) * _smooth((-0.03 - y) / 0.04)        # 顎の線と顎の下
+    dens = np.clip(0.55 + 0.45 * np.maximum(chin, 0.6 * jaw), 0.0, 1.0)
+    d = np.maximum(area * dens, must)
+    nostril = np.exp(-0.5 * ((x / 0.016) ** 2 + ((z - 1.510) / 0.0035) ** 2)) * _smooth((-y - 0.12) / 0.01)
+    d = (d * (1.0 - np.clip(2.0 * lips, 0.0, 1.0)) * (1.0 - np.clip(ears, 0.0, 1.0))
+         * (1.0 - np.clip(1.5 * nostril, 0.0, 1.0)) * (z > 1.36))
     if body is not None:
         d = d * (body > 0.5)
     return d.astype(np.float32)
@@ -390,13 +419,14 @@ def ensure(obj, force=False):
     nails = _group(obj, ("fingernails", "toenails"))
     if nails is None:
         nails = np.zeros(len(co), np.float32)
+    body = _group(obj, ("body",))
     for name, w in (("skc_lips", lips), ("skc_lip_upper", lip_upper(co, lips)), ("skc_ear", ears),
-                    ("skc_nail", nails)):
+                    ("skc_nail", nails), ("skc_beard", beard_density(co, lips, ears, body))):
         _write(obj, name, w)
         out[name] = int((w > 0.05).sum())
     for name, vals in zip(WRINKLE_ATTRS, wrinkle_fields(co, faces=_faces(me))):
         _write_attr(obj, name, vals)
-    _write_attr(obj, FUZZ_ATTR, fuzz_density(co, lips, ears, _group(obj, ("body",))))
+    _write_attr(obj, FUZZ_ATTR, fuzz_density(co, lips, ears, body))
     return out
 
 
