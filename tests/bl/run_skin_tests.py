@@ -138,6 +138,15 @@ class TestRegister(unittest.TestCase):
             skin_c.unregister()
         self.assertFalse(hasattr(bpy.types.Object, "skin_c"))
 
+    def test_tone_name(self):
+        """画面の「肌の色」のつまみに出す目安の名前(いちばん近い段)。"""
+        from skin_c import ui
+        self.assertEqual(ui.tone_name(0.0), "とても色白")
+        self.assertEqual(ui.tone_name(0.14), "色白")
+        self.assertEqual(ui.tone_name(0.33), "明るい中間")
+        self.assertEqual(ui.tone_name(0.8), "濃い褐色")
+        self.assertEqual(ui.tone_name(1.0), "とても濃い")
+
     def test_panel_follows_script(self):
         """台本(api.apply、api.update)で付けた肌の値が、画面のつまみ(obj.skin_c)に映る。映らないと、画面でつまみを
         1 つ動かしたとたんに、ほかのつまみの値(画面の既定)まで肌に書かれて、年齢や肌の色が既定へ戻る。"""

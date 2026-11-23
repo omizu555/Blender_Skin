@@ -12,6 +12,11 @@ def _master_of(s):
     return {k: getattr(s, k) for k in params.MASTER}
 
 
+def tone_name(tone):
+    """肌の色のつまみの値に、いちばん近い目安の名前(params.TONES。とても色白 〜 とても濃い)。"""
+    return min(params.TONES, key=lambda t: abs(t[1] - float(tone)))[0]
+
+
 def _on_change(self, context, key=None):
     """画面のつまみが動いたとき、肌に書く。key は動いたつまみの名前(None なら全部。プリセットを選んだとき)。
 
@@ -232,7 +237,7 @@ class SKINC_PT_main(bpy.types.Panel):
         lay.prop(s, "preset")
         col = lay.column(align=True)
         col.prop(s, "age")
-        col.prop(s, "tone")
+        col.prop(s, "tone", text=f"肌の色({tone_name(s.tone)})")
         col.prop(s, "sex")
         col = lay.column(align=True)
         for k in ("blood", "warmth", "oil"):
