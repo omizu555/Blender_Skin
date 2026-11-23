@@ -71,6 +71,45 @@ def render_mean(ob, size=48, engine="CYCLES"):
     return out
 
 
+def render_albedo(ob, size=384, rgb=False):
+    """ob を正面から、光なしで肌の色(節点グループの出力 Albedo)だけを描いた絵(線形。size × size)。rgb が偽なら
+    明るさ(3 色の平均)、真なら 3 色。球(半径 0.1 m)なら、絵の幅は肌の面の 18 cm ほどになる(担当 G4 の作り)。"""
+    sc = bpy.context.scene
+    mat = api.skin_material(ob)
+    nt = mat.node_tree
+    gn = api.group_node(mat)
+    out = next(n for n in nt.nodes if n.bl_idname == "ShaderNodeOutputMaterial")
+    em = nt.nodes.new("ShaderNodeEmission")
+    nt.links.new(gn.outputs["Albedo"], em.inputs["Color"])
+    nt.links.new(em.outputs[0], out.inputs["Surface"])
+    cam = bpy.data.objects.new("Cam", bpy.data.cameras.new("Cam"))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    cam.location = (0.0, -1.0, 0.0)
+    cam.rotation_euler = (np.pi / 2, 0.0, 0.0)
+    cam.data.lens = 200.0
+    sc.render.engine = "CYCLES"
+    sc.cycles.device = "CPU"
+    sc.cycles.samples = 4
+    sc.cycles.use_denoising = False
+    sc.render.resolution_x = sc.render.resolution_y = size
+    sc.render.resolution_percentage = 100
+    sc.view_settings.view_transform = "Raw"
+    sc.render.image_settings.file_format = "OPEN_EXR"
+    path = str(Path(tempfile.gettempdir()) / "skin_c_test_albedo.exr")
+    sc.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    im = bpy.data.images.load(path)
+    px = np.zeros(size * size * 4, np.float32)
+    im.pixels.foreach_get(px)
+    bpy.data.images.remove(im)
+    bpy.data.objects.remove(cam)
+    nt.links.new(gn.outputs["BSDF"], out.inputs["Surface"])
+    nt.nodes.remove(em)
+    px = px.reshape(size, size, 4)[:, :, :3]
+    return px if rgb else px.mean(2)
+
+
 class TestRegister(unittest.TestCase):
     def test_register_unregister(self):
         reset()
@@ -500,6 +539,69 @@ class TestRender(unittest.TestCase):
         self.assertGreater(light[0], light[1])                    # 赤 > 緑 > 青(肌の色)
         self.assertGreater(light[1], light[2])
         self.assertGreater(dark[0], dark[2])
+
+    def test_moles_and_age_spots_reach_surface(self):
+        """ほくろと年齢のしみが、肌の面に見える数で出る。どちらも 3 次元の升目の点のまわりの丸で、面がその近くを
+        通った升目にしか出ない。前のほくろ(38 mm の升目、半径 0.5〜1.6 mm)は、顔の正面に 0.1 個しか出ず、つまみを
+        上げても何も変わらなかった(担当 G4 の見積もりとテスト)。球の面の 18 cm 四方(約 300 cm2)で数える。球には
+        場所の重みが無いので、しみは顔の外(首など)と同じ、顔の半分の密度で出る。"""
+        reset()
+        ob = make_sphere()
+        api.apply(ob, age=30, tone=0.5)
+
+        def dark_pixels(values, ratio):
+            """つまみを values にした絵で、つまみが 0 の絵より ratio 倍より暗くなった画素の割合。"""
+            api.set_inputs(ob, {k: 0.0 for k in values})
+            base = render_albedo(ob)
+            api.set_inputs(ob, values)
+            img = render_albedo(ob)
+            api.set_inputs(ob, {k: 0.0 for k in values})
+            on = base > 0.02                                        # 球の外(背景)を除く
+            return float((img[on] < ratio * base[on]).mean())
+
+        # ほくろ: Moles 0.2 で 300 cm2 に数個(1 個は 1 mm2 ほど)、1.0 でその数倍。つまみを上げると増える
+        few = dark_pixels({"Moles": 0.2}, 0.75)
+        many = dark_pixels({"Moles": 1.0}, 0.75)
+        self.assertGreater(few, 2e-5)                               # 1 個より多い(1 画素 = 0.2 mm2 = 面の 0.7e-5)
+        self.assertLess(few, 6e-4)                                  # 顔じゅうにまいた黒ごまにはならない
+        self.assertGreater(many, 2.0 * few)
+        # 年齢のしみ: 高齢(Age Spots 0.8)で面の 0.4〜10% を覆う。若い肌(0.1)ではほとんど出ない
+        old = dark_pixels({"Age Spots": 0.8}, 0.95)
+        young = dark_pixels({"Age Spots": 0.1}, 0.95)
+        self.assertGreater(old, 0.004)
+        self.assertLess(old, 0.10)
+        self.assertLess(young, 0.25 * old)
+
+    def test_child_flush_is_smooth(self):
+        """頬の赤みの形: 入力 Flush Break が 0(子ども)なら、境目のぼけたなめらかな赤みで、細かい斑にならない。
+        1(大人)なら、不ぞろいな形に崩れる。球の全面を頬にして、肌の色の赤 ÷ 緑の、細かいむら(4 mm より細かい成分)を
+        比べる。子どもの頬の赤みを大人と同じに崩すと、発疹・湿疹に見えた。"""
+        reset()
+        ob = make_sphere()
+        ob.vertex_groups.new(name="skc_cheek").add(list(range(len(ob.data.vertices))), 1.0, "REPLACE")
+        api.apply(ob, age=8, tone=0.0, hair=False)
+        gn = api.group_node(api.skin_material(ob))
+        self.assertEqual(gn.inputs["Flush Break"].default_value, 0.0)
+        self.assertEqual(params.derive(age=30, tone=0.0)["Flush Break"], 1.0)
+
+        def fine_variation(value):
+            api.set_inputs(ob, {"Flush Break": value, "Redness Spots": 0.0, "Moles": 0.0})
+            px = render_albedo(ob, size=256, rgb=True)
+            c = 128
+            crop = px[c - 70:c + 70, c - 70:c + 70]                 # 球の真ん中の 10 cm 四方(1 画素 0.7 mm)
+            ratio = crop[:, :, 0] / np.maximum(crop[:, :, 1], 1e-6)
+            k = 3                                                   # 7 画素(5 mm)四方のぼかしとの差
+            pad = np.pad(ratio, k, mode="edge")
+            blur = sum(pad[k + dy:k + dy + ratio.shape[0], k + dx:k + dx + ratio.shape[1]]
+                       for dy in range(-k, k + 1) for dx in range(-k, k + 1)) / (2 * k + 1) ** 2
+            return float(np.std(ratio - blur)), float(np.std(blur)), float(ratio.mean())
+
+        child_fine, _child_wide, child_mean = fine_variation(0.0)
+        adult_fine, adult_wide, adult_mean = fine_variation(1.0)
+        self.assertGreater(child_mean, 1.3)                         # 赤い(赤 ÷ 緑。色白の肌の地は 1.3 ほど)
+        self.assertLess(child_fine, 0.75 * adult_fine)              # 子どもは細かい斑が少ない
+        self.assertGreater(adult_wide, 0.02)                        # 大人は形が崩れる(数 cm の濃淡)
+        self.assertAlmostEqual(child_mean / adult_mean, 1.0, delta=0.12)      # 赤みの量は同じくらい
 
     def test_beard_darkens_and_cools_the_skin(self):
         """ひげの剃り跡: ひげの場所の重み(頂点グループ skc_beard)がある所は、男性の肌で暗く、青みに寄る。女性の肌は
