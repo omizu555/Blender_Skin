@@ -122,8 +122,13 @@ class TestRegister(unittest.TestCase):
             ob.skin_c.age = 70.0                                # 画面のつまみで材質の値が動く
             gn = api.group_node(api.skin_material(ob))
             self.assertGreater(gn.inputs["Wrinkles"].default_value, 0.3)
+            ob.skin_c.sex = 1.0
+            ob.skin_c.freckles = 0.8
             ob.skin_c.preset = "young_dark"
             self.assertGreater(gn.inputs["Melanin"].default_value, 0.75)
+            self.assertAlmostEqual(ob.skin_c.sex, 1.0, places=4)            # プリセットを選んでも、男性のまま
+            self.assertGreater(gn.inputs["Beard"].default_value, 0.5)
+            self.assertAlmostEqual(ob.skin_c.freckles, params.MASTER["freckles"], places=4)   # ほかのつまみは既定へ
             ob.skin_c.fuzz = False                              # うぶ毛の入り切り(球には生えないが、落ちない)
             ob.skin_c.fuzz = True
             self.assertIsNotNone(api.skin_material(ob))

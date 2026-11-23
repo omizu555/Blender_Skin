@@ -97,8 +97,9 @@ def _sync_later():
 def _on_preset(self, context):
     if _lock[0] or self.preset == "NONE":
         return
-    vals = {**params.MASTER, **params.PRESETS[self.preset][1]}
-    vals["seed"] = self.seed
+    # プリセットは年齢と肌の色などを決める。人物ごとに決める男性らしさと乱数の種は、プリセットが持たなければ変えない
+    # (男性の人物でプリセットを選ぶたびに、女性へ戻っていた)
+    vals = {**params.MASTER, "seed": self.seed, "sex": self.sex, **params.PRESETS[self.preset][1]}
     _lock[0] = True
     try:
         for k, v in vals.items():
