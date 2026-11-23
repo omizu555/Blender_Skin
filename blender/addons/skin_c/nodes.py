@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 29
+VERSION = 30
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -876,7 +876,7 @@ def build_group(name=GROUP):
 
     # きめ: 肌の凹凸は、平らな丘の間の浅い溝(皮溝)と毛穴のくぼみが主で、出っ張りは少ない。
     #   - 皮丘(0.42 mm の升目)。升目の縁へ向かって下がる、上が平らな丘。溝は升目の幅の 1/4 ほど
-    #   - 主な皮溝(1.3 mm の升目の縁の細い線)。雑音で、ある所と無い所を作る
+    #   - 主な皮溝(1.3 mm の升目の縁の細い線)。雑音で、ある所と無い所を作る。浅く(下の lgain の説明)
     #   - でこぼこ(0.9 mm の雑音)、粒(0.16 mm)
     # 試したこと: 升目の縁を細い線のまま深く彫ると、照りの中で干上がった泥や陶器のひびに見えた(t1、確かめ役 b0)。
     # 丘を丸く盛ると(1.1 mm の丸い丘)、斜めの光で鳥肌・紙やすりのような粒に見えた(tmp/skin_c/t5/kf_cmp.jpg)
@@ -888,7 +888,16 @@ def build_group(name=GROUP):
     plateau = G.smooth(c1.outputs["Distance"], 0.0, 0.26)
     line_mask = G.smooth(G.noise(G.offset(P, (23.0, 45.0, 67.0)), 1 / 3.5, 2.0, 0.5), 0.35, 0.65)
     lines = G.mul(G.smooth(c2.outputs["Distance"], 0.09, 0.0), line_mask)
-    furrow = G.clamp01(G.add(G.mul(G.inv(plateau), 0.5), lines))
+    # 主な皮溝の線は浅く(深さ 0.06 → 0.03 mm)、若い肌はその 0.65 倍。0.06 mm の線の網は、頬の寄りでも顔全体の
+    # 構図の照りの中でも、多角形の「革のひび割れ」「型押しの革」に見え、毎回いちばん上の指摘だった(確かめ役 r2_6〜
+    # r3_6。「22 歳にも同じ強さなので老けて見える」)。試したこと(確かめ役には見せていない。tmp/skin_c/r3/try/vv_*.png):
+    #   - 線だけを半分にすると、網が消え、皮丘の細かいきめと毛穴の点は残った
+    #   - 0.9 mm のでこぼこ(hill)を減らす、皮丘を 0.42 → 0.30 mm に小さくする、は逆に線の網を目立たせた
+    #   - 線を 1/3 にして皮丘も 7 割にすると、蝋に近づいた(きめを細かく浅くした r2_8 は「照りの粒が消えて蝋」で負けた)
+    # 若さは入力 Micro Relief から見る(22 歳 0.92、45 歳 1.2、60 歳 1.5。0.95 以下で若い、1.4 以上で高齢)
+    lgain = G.madd(G.smooth(G.inp("Micro Relief"), 0.95, 1.4), 0.35, 0.65)
+    lines = G.mul(lines, lgain)
+    furrow = G.clamp01(G.add(G.mul(G.inv(plateau), 0.5), G.mul(lines, 0.5)))
     hill = G.centered(G.noise(G.offset(P, (13.0, 29.0, 71.0)), 1 / 0.9, 3.0, 0.6))
     grain = G.centered(G.noise(G.offset(P, (83.0, 5.0, 41.0)), 1 / 0.16, 2.0, 0.5))
     # 場所ごとの強弱: 4 mm(0.6〜1.4 倍)と 14 mm(0.7〜1.3 倍)。どこも同じ強さだと、型押しの革に見える
@@ -898,7 +907,7 @@ def build_group(name=GROUP):
     # 皮丘の板と 0.9 mm のでこぼこは控えめに(皮脂の照りの中で、板の 1 枚ずつ・でこぼこの 1 つずつが白く光り、顔全体の
     # 構図で「粗く白く光る毛穴」、寄りの構図で「革しぼ」に見えた。確かめ役 r2_5)。高齢の肌は、升目の溝も弱める
     # (深さのそろった升目が頬全体に広がり、布目に見えた)
-    h_micro = G.mul(G.add(G.mul(plateau, G.madd(crepe_amt, -0.02, 0.045)), G.mul(lines, G.madd(crepe_amt, 0.025, -0.06)),
+    h_micro = G.mul(G.add(G.mul(plateau, G.madd(crepe_amt, -0.02, 0.045)), G.mul(lines, G.madd(crepe_amt, 0.0125, -0.03)),
                           G.mul(hill, 0.04), G.mul(grain, 0.012)),
                     micro_zone, patch, G.inp("Micro Relief"))
 
