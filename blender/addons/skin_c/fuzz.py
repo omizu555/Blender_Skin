@@ -11,6 +11,10 @@
     ほかの体では、同じ名前の頂点の属性(FLOAT、POINT)を書けば生える。
   - 本数・長さ・太さ・色は、年齢・性別・肌の色から決める(params.fuzz_spec)。
   - 体に rest_position(元の形の位置)の属性を書く。face_c の眉とまつ毛が書くものと同じ中身。
+  - 毛は Cycles(「レンダー」表示と仕上げの絵)にだけ出す。普段の表示(ソリッド表示と EEVEE)は、毛を 1 画素の幅の
+    線で描く。実際の毛は 1 画素の 1/10 より細いので、見せると顔が毛で覆われる。ソリッド表示では顔じゅうが灰色の
+    毛になり、EEVEE では 22 歳の女性の顎に「ひげの影」が出て、体全体を映す引いた絵では顔だけが暗くなった
+    (濃さ 0.10 のとき。0.03 まで薄めても、顎の線に汚れが残った)。
 """
 import bpy
 import numpy as np
@@ -23,7 +27,7 @@ UV_ATTR = "surface_uv_coordinate"
 REST = "rest_position"
 DEFORM_GROUP = "SkinCFuzzDeform"
 POINTS = 7                          # 毛 1 本の点の数
-EEVEE_OPACITY = 0.10                # EEVEE(普段の表示)での毛の濃さ(1 画素の線に対する、実際の毛の幅の割合)
+EEVEE_OPACITY = 0.0                 # EEVEE(普段の表示)での毛の濃さ。0 で見せない(上の説明)
 
 
 def spec(master, vals):
@@ -94,8 +98,10 @@ def fiber_color(melanin, redness=0.6, radial_roughness=0.75):
 def _material(name, melanin):
     """毛の材質。Cycles は Principled Hair BSDF。EEVEE(普段の表示と Material Preview)は別の出口にする。
     うぶ毛は 1 画素よりずっと細いが、EEVEE は毛を 1 画素の幅の線で描くので、そのままでは太く黒い毛に見えた。
-    EEVEE の出口では透明を混ぜ、線の濃さを実際の毛の幅の割合まで薄める。"""
+    EEVEE の出口では透明を混ぜる(濃さ EEVEE_OPACITY。0 なら見えない)。ソリッド表示でも見えないように、
+    画面の表示の色(Viewport Display)を透明にする。"""
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    mat.diffuse_color = (*fiber_color(melanin), 0.0)
     if mat.node_tree is None:
         mat.use_nodes = True
     nt = mat.node_tree
@@ -266,6 +272,8 @@ def build(obj, master, vals):
     for c in (obj.users_collection or [bpy.context.scene.collection]):
         c.objects.link(ob)
     ob.parent = obj
+    ob.color = (1.0, 1.0, 1.0, 0.0)                         # ソリッド表示(物体の色)でも見せない
+    ob.hide_select = True                                   # 3D ビューで、うっかり選んで動かさない
     _ensure_rest_position(me)
     cu.surface = obj
     cu.surface_uv_map = uvl.name

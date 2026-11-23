@@ -394,6 +394,25 @@ class TestApply(unittest.TestCase):
         self.assertIsNone(fuzz.find(self.ob))
         self.assertEqual([c.name for c in bpy.data.hair_curves if c.name.startswith(fuzz.NAME)], [])
 
+    def test_fuzz_shows_only_in_cycles(self):
+        """うぶ毛は 1 画素よりずっと細い。普段の表示は毛を 1 画素の幅の線で描くので、見せると顔が毛で覆われる
+        (ソリッド表示では灰色の毛だらけ、EEVEE では顎にひげの影、引いた絵では顔だけ暗い)。Cycles にだけ出す。"""
+        me = self.ob.data
+        a = me.attributes.new(fuzz.DENSITY_ATTR, "FLOAT", "POINT")
+        a.data.foreach_set("value", np.ones(len(me.vertices), np.float32))
+        api.apply(self.ob, age=30, tone=0.2)
+        hair = fuzz.find(self.ob)
+        self.assertIsNotNone(hair)
+        self.assertEqual(hair.data.materials[0].diffuse_color[3], 0.0)    # ソリッド表示(材質の色)では透明
+        self.assertEqual(hair.color[3], 0.0)                             # ソリッド表示(物体の色)でも透明
+        self.assertTrue(hair.hide_select)                                # 3D ビューで、うっかり選ばない
+        engines = ("BLENDER_EEVEE", "BLENDER_WORKBENCH")
+        shown = {e: render_mean(self.ob, engine=e) for e in engines}
+        api.set_hair(self.ob, False)
+        for e in engines:
+            bare = render_mean(self.ob, engine=e)
+            self.assertLess(float(np.abs(shown[e] - bare).max() / bare.max()), 0.005, e)    # 毛なしと同じ絵
+
     def test_preset_and_overrides(self):
         mat = api.apply(self.ob, preset="old_dark", overrides={"Freckles": 0.9})
         gn = api.group_node(mat)

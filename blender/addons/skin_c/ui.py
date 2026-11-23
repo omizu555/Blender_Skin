@@ -130,7 +130,8 @@ class SkinCSettings(bpy.types.PropertyGroup):
     seed: _fprop("seed", description="模様の位置をずらす")
     fuzz: BoolProperty(name="うぶ毛", default=True, update=_on_fuzz,
                        description="顔の細く短い毛を、毛のカーブの物体として生やす(MakeHuman / MPFB の素体は自動。"
-                                   "ほかの体は、頂点の属性 skc_fuzz に生える密度を書く)。輪郭の光り方が自然になる")
+                                   "ほかの体は、頂点の属性 skc_fuzz に生える密度を書く)。輪郭の光り方が自然になる。"
+                                   "Cycles(「レンダー」表示と仕上げの絵)にだけ出る")
     show_detail: BoolProperty(name="細かい設定", default=False)
 
 
@@ -177,7 +178,7 @@ class SKINC_OT_remove(bpy.types.Operator):
 class SKINC_OT_zones(bpy.types.Operator):
     bl_idname = "skin_c.zones"
     bl_label = "場所の重みを作り直す"
-    bl_description = ("MakeHuman / MPFB の素体の、頬・鼻・額・顎・目のまわり・唇・耳・爪の頂点グループ(skc_*)を作り直す。"
+    bl_description = ("MakeHuman / MPFB の素体の、頬・鼻・額・顎・目のまわり・唇・耳・爪・ひげの頂点グループ(skc_*)を作り直す。"
                       "ほかの形は、同じ名前の頂点グループを作ってウェイトペイントで塗る")
     bl_options = {"REGISTER", "UNDO"}
 
