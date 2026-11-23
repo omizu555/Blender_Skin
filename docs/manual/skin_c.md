@@ -13,10 +13,14 @@
 
 ## 入れ方
 
-このフォルダの `blender` フォルダ（`E:\temp\BlenderAnime\Blender_Skin\blender`）を、Blender の Script Directories に登録して使う。
-依頼者の Blender は登録済みで、Skin C も有効になっている。
+入れ方は 2 通りある。
 
-1. 「Edit > Preferences > File Paths」の「Script Directories」で「+」を押し、`E:\temp\BlenderAnime\Blender_Skin\blender` を選ぶ。名前は何でもよい（例: `Blender_Skin`）。
+zip にして入れるときは、`blender/addons/skin_c` フォルダをフォルダごと zip に圧縮し、「Edit > Preferences > Add-ons」の右上の「⌄」のメニューから「Install from Disk...」でその zip を選ぶ。
+入れたら、一覧の「Skin C」にチェックを入れる。
+
+更新を `git pull` で取り込みたいときは、このリポジトリの `blender` フォルダを Script Directories に登録する。
+
+1. 「Edit > Preferences > File Paths」の「Script Directories」で「+」を押し、このリポジトリの `blender` フォルダを選ぶ。名前は何でもよい（例: `Blender_Skin`）。
 2. Blender を再起動する。
 3. 「Edit > Preferences > Add-ons」で「Skin C」を探して有効にする。
 
@@ -24,14 +28,16 @@
 
 ## すぐ試す（お試し用の場面）
 
-肌の付いた頭の場面を作って、Blender で開いて試せる。
+確かめ用の頭の場面（`tmp/skin_c/bench`）があれば、肌の付いた頭の場面を作って、Blender で開いて試せる。
+確かめ用の頭の場面は、このリポジトリに入っていない（作者の別の道具で、MakeHuman の素体から作る）。
 
 ```
 python tools/skin_c/demo.py
 ```
 
 `output/skin_c/skin_c_demo_s1.blend` 〜 `s6.blend` ができる（6 人。22 歳の明るい肌、27 歳の濃い肌、45 歳の色白、60 歳の中間、75 歳の色白、70 歳の濃い肌）。
-確かめ用の頭（`tmp/skin_c/bench`）が無いときは、先に `python tools/skin_c/bench_build.py` で作る（頭を作るときだけ、TOOL_C（`E:\temp\BlenderAnime\TOOL_C`）の顔の道具を使う）。
+確かめ用の頭は `python tools/skin_c/bench_build.py` で作る。頭を作るときだけ、作者の別の道具（TOOL_C）の顔の道具を使う。
+頭の地肌の覆いを隠して、はげ頭で作るときは `--bald` を付ける。
 
 1. ファイルを Blender で開く。3D ビューはカメラからの「マテリアルプレビュー」になっていて、体が選ばれている。
 2. N キーのサイドバーの「Skin C」タブで、「年齢」や「肌の色」を動かす。つまみは、付けてある肌の値になっている。
@@ -106,7 +112,7 @@ EEVEE は 1 つの材質が読める頂点の情報の数に上限があり、�
 
 ```python
 import sys
-sys.path.insert(0, r"E:\temp\BlenderAnime\Blender_Skin\blender\addons")
+sys.path.insert(0, r"<このリポジトリの場所>/blender/addons")   # zip で入れたときは要らない
 from skin_c import api
 
 mat = api.apply(obj, age=45, tone=0.4, sex=1.0)     # 肌を付ける(上の表のつまみを名前で渡す)

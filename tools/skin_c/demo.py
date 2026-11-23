@@ -31,6 +31,7 @@ def parse(argv):
     ap.add_argument("--bench", default=str(ROOT / "tmp" / "skin_c" / "bench"))
     ap.add_argument("--shading", default="MATERIAL", choices=["MATERIAL", "SOLID"])
     ap.add_argument("--preview-samples", type=int, default=48, help="3D ビューの Cycles の枚数")
+    ap.add_argument("--bald", action="store_true", help="頭の地肌の覆いを隠して、はげ頭にする")
     ap.add_argument("--name", default="", help="(Blender の中だけ)作る人物")
     ap.add_argument("--master", default="{}", help="(Blender の中だけ)上の段のつまみ(JSON)")
     return ap.parse_args(argv)
@@ -80,6 +81,8 @@ def build_in_blender(a):
     for o in bpy.data.objects:
         if o.type == "CURVES" and o.name.startswith("FaceCHair"):
             o.hide_viewport = True
+    if a.bald:
+        bsc.hide_scalp(viewport=True)
     bsc.setup_render(scene, 128, 100, "ACCURATE")
     scene.view_settings.exposure = bsc.exposure(scene)
     scene.cycles.preview_samples = a.preview_samples
@@ -110,7 +113,7 @@ def main():
     for name in names:
         cmd = [BLENDER, "-b", "--factory-startup", "-P", str(Path(__file__).resolve()), "--",
                "--name", name, "--master", json.dumps(subjects[name]["master"]), "--out", a.out, "--bench", a.bench,
-               "--shading", a.shading, "--preview-samples", str(a.preview_samples)]
+               "--shading", a.shading, "--preview-samples", str(a.preview_samples)] + (["--bald"] if a.bald else [])
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
         lines = [ln for ln in r.stdout.splitlines() if ln.startswith("[demo]")]
         if r.returncode != 0 or not lines:

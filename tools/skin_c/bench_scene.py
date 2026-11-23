@@ -48,6 +48,16 @@ def hide_hair():
             o.hide_render = True
 
 
+def hide_scalp(viewport=False):
+    """頭の地肌の覆い(FaceCScalp。髪の下に敷く暗い帽子のような面)を隠し、はげ頭にする。見本の絵用。
+    確かめの絵(bench_render.py)では隠さない(前の版の絵と比べられなくなる)。"""
+    for o in bpy.data.objects:
+        if o.name.startswith("FaceCScalp"):
+            o.hide_render = True
+            if viewport:
+                o.hide_viewport = True
+
+
 def use_gpu():
     """OptiX、無ければ CUDA を使う。どちらも無ければ None(CPU で描く)。"""
     prefs = bpy.context.preferences.addons["cycles"].preferences

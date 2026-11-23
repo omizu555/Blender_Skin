@@ -29,6 +29,7 @@ def parse(argv):
     ap.add_argument("--samples", type=int, default=64)
     ap.add_argument("--res", type=int, default=50)
     ap.add_argument("--extra", default="{}", help="上の段のつまみに重ねる値(JSON。例 {\"freckles\":0.5})")
+    ap.add_argument("--bald", action="store_true", help="頭の地肌の覆いを隠して、はげ頭で描く(見本の絵用)")
     return ap.parse_args(argv)
 
 
@@ -52,6 +53,8 @@ def render_in_blender(a):
     scene = bpy.context.scene
     body = bpy.data.objects["FaceCHuman"]
     bsc.hide_hair()
+    if a.bald:
+        bsc.hide_scalp()
     bsc.setup_render(scene, a.samples, a.res, "ACCURATE")
     scene.view_settings.exposure = bsc.exposure(scene)
     _crown, eye = bsc.points(scene)

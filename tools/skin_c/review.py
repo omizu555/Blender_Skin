@@ -12,7 +12,9 @@
 """
 import argparse
 import json
+import os
 import random
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +23,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "tmp" / "skin_c" / "review"
-CLAUDE = r"C:\Users\o_miz\.local\bin\claude.exe"
+# Claude Code の CLI。環境変数 CLAUDE_BIN か、PATH の claude を使う
+CLAUDE = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or "claude"
 VIEW_TEXT = {"face": "顔の正面", "cheek": "頬・鼻の横・口元の寄り(実寸で横 約 10 cm)", "q34": "斜め前から",
              "brow": "額と眉の寄り"}
 

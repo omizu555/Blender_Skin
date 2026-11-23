@@ -9,6 +9,8 @@ bl_info = {
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar > Skin C",
     "description": "年齢(子どもから高齢)と肌の色(色白から色黒)から、写実的な肌の材質を手続きで作る",
+    "doc_url": "https://github.com/omizu555/Blender_Skin",
+    "tracker_url": "https://github.com/omizu555/Blender_Skin/issues",
     "category": "Material",
 }
 
