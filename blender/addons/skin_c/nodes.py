@@ -15,7 +15,7 @@ import bpy
 from . import biophys, params
 
 GROUP = "SkinC"
-VERSION = 25
+VERSION = 26
 LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
@@ -531,7 +531,17 @@ def build_group(name=GROUP):
     warp2 = G.vmath("SCALE", G.vmath("SUBTRACT", G.noise(P, 1 / 2.2, 2.0, 0.6, out="Color"), (0.5, 0.5, 0.5)), scale=4.0)
     vs = G.voronoi(G.offset(G.offset(P, warp2), (71.0, 13.0, 29.0)), 1 / 9.0)
     s1, s2, s3 = G.sep(vs.outputs["Color"])
-    zone_s = G.clamp01(G.sub(G.add(0.45, G.mul(cheek, 0.6), G.mul(forehead, 0.4)), G.add(lips, nail)))
+    # 日の当たる頬・頬骨・額に多く、眉の陰になる目のまわり、鼻筋、鼻と下唇の陰になる顎は少ない。顔の外(首、耳の
+    # まわり。場所の重みがどれも無い所)は、顔の半分にする(担当 G4 の作り。しみが「額・鼻筋・頬・首に均等に散り」と
+    # 言われた)
+    aspots = G.inp("Age Spots")
+    in_face = G.clamp01(G.mul(G.add(cheek, forehead, nose, chin, eye), 2.5))
+    zone_s = G.clamp01(G.sub(G.add(0.22, G.mul(in_face, 0.23), G.mul(cheek, 0.6), G.mul(forehead, 0.4), G.mul(under, 0.3)),
+                             G.add(lips, nail, G.mul(eye, 0.5), G.mul(chin, 0.2), G.mul(nose, 0.25))))
+    # 高齢の度合い(しみの量から。45 歳で 0、日に焼けた 75 歳で 1)。高齢ほど、濃いしみが増える。75 歳と 70 歳が
+    # 「しわが深いのに色むらとしみが少なく、色だけ若い」「肌の表面が約 10 歳若い」と言われた(確かめ役 r3_2、fork2 の
+    # 直接の比べ)
+    sold = G.smooth(aspots, 0.3, 0.95)
     # 濃い肌の年齢のしみは、小さく濃い点が主(数を増やす)。大きいしみは出さない(濃い肌の頬の大きいしみが「濃い灰色の
     # 四角いスタンプ」「灰緑色の汚れ」に見えた。確かめ役 r2_2、fork1_r1_vs_r2)
     # しみの数を 1.5 倍に(60 歳と 70 歳の男性、75 歳の女性が「しみ・色素むらが年齢のわりに少ない」と言われた。確かめ役
@@ -540,45 +550,73 @@ def build_group(name=GROUP):
     # 汚れ」に見えた(確かめ役 r3_1)。ごく小さいしみ(下の tspot)も濃くして、大小を混ぜる(「大きさと濃さがそろって
     # いて、大小の混ざりが無い」r3_1)。半径を小さいほうへ寄せると、見えるしみが減った
     scl = G.madd(G.smooth(G.noise(G.offset(P, (9.0, 55.0, 27.0)), 1 / 22.0, 1.0, 0.5), 0.35, 0.7), 0.5, 1.0)
-    sdens = G.mul(G.inp("Age Spots"), zone_s, G.madd(darkf, 0.7, 1.1), scl)
+    sdens = G.mul(aspots, zone_s, G.madd(darkf, 0.7, 1.45), scl)
     spresent = G.smooth(s1, sdens, G.sub(sdens, 0.1))
     srad = G.madd(s2, 0.17, 0.07)
     sedge = G.madd(G.noise(G.offset(P, (19.0, 3.0, 57.0)), 1 / 0.9, 3.0, 0.65), 0.2, -0.1)
     spot = G.mul(G.smooth(G.add(vs.outputs["Distance"], sedge), srad, G.mul(srad, 0.35)), spresent)
-    mel = G.add(mel, G.mul(spot, G.madd(G.mul(s3, s3), 0.13, 0.03)))
+    mel = G.add(mel, G.mul(spot, G.add(G.madd(G.mul(s3, s3), 0.13, 0.03), G.mul(sold, 0.04))))
     # 大きいしみ: 位置のずらしを小さく(細かい雑音で 3 mm もずらすと、縁が星形に尖り「判を押したよう」に見えた。
     # 確かめ役 r3_1)。縁は 5 mm と 1.7 mm の雑音でゆるく崩し、中は 1 mm の雑音で濃淡を付ける(一様な色の斑は汚れに見える)
     vl = G.voronoi(G.offset(G.offset(P, G.vmath("SCALE", warp2, scale=0.5)), (3.0, 87.0, 51.0)), 1 / 19.0)
     l1, l2, l3 = G.sep(vl.outputs["Color"])
-    ldens = G.mul(G.inp("Age Spots"), zone_s, 0.8)
+    ldens = G.mul(aspots, zone_s, 1.05)
     lrad = G.madd(l2, 0.16, 0.10)
     ledge = G.add(G.madd(G.noise(G.offset(P, (43.0, 9.0, 77.0)), 1 / 1.7, 3.0, 0.65), 0.12, -0.06),
                   G.madd(G.noise(G.offset(P, (15.0, 71.0, 39.0)), 1 / 5.0, 2.0, 0.5), 0.2, -0.1))
     lmot = G.madd(G.noise(G.offset(P, (67.0, 33.0, 5.0)), 1 / 1.0, 2.0, 0.6), 0.9, 0.5)
     lspot = G.mul(G.smooth(G.add(vl.outputs["Distance"], ledge), lrad, G.mul(lrad, 0.3)),
                   G.smooth(l1, ldens, G.sub(ldens, 0.1)), G.inv(darkf), lmot)
-    mel = G.add(mel, G.mul(lspot, G.madd(l3, 0.08, 0.04)))
+    mel = G.add(mel, G.mul(lspot, G.add(G.madd(l3, 0.08, 0.04), G.mul(sold, 0.025))))
+    # 薄茶のまだら(光老化の色むら): 5 mm の雑音の山を切り出した、縁のぼけた不ぞろいな形の薄い斑。しみの量とともに出る
+    # (担当 R4 の作り)
+    dys = G.mul(G.smooth(G.noise(G.offset(P, (15.0, 83.0, 47.0)), 1 / 5.0, 3.0, 0.62), 0.52, 0.72), aspots, zone_s,
+                G.inv(G.clamp01(G.add(lips, nail))))
+    mel = G.add(mel, G.mul(dys, G.madd(darkf, 0.03, 0.045)))
     # ごく小さいしみ(4.5 mm の升目、半径 0.3〜0.9 mm)。大小と濃淡のある群れにする(高齢の肌に「しみを大小まぜて
     # 増やす」確かめ役 r2_3、r2_4)
     vt = G.voronoi(G.offset(G.offset(P, G.vmath("SCALE", warp2, scale=0.5)), (41.0, 9.0, 63.0)), 1 / 4.5)
     t1, t2, t3 = G.sep(vt.outputs["Color"])
-    tdens = G.mul(G.inp("Age Spots"), zone_s, 0.8, scl)
+    tdens = G.mul(aspots, zone_s, 1.05, scl)
     trad = G.madd(t2, 0.13, 0.07)
     tspot = G.mul(G.smooth(G.add(vt.outputs["Distance"], G.mul(sedge, 0.5)), trad, G.mul(trad, 0.3)),
                   G.smooth(t1, tdens, G.sub(tdens, 0.1)), G.madd(t3, 0.5, 0.2))
     mel = G.add(mel, G.mul(tspot, 0.18))
 
-    # ほくろ: 38 mm の升目、小さく濃い
-    vm = G.voronoi(G.offset(P, (17.0, 59.0, 43.0)), 1 / 38.0)
+    # ほくろ: 7 mm の升目、半径 0.5〜1.35 mm(小さいものが多い)。出る升目は Moles × 0.18(Moles 0.2 で、顔の正面に
+    # 4 個ほど)。しみやほくろは 3 次元の升目の点のまわりの丸なので、肌の面がその近くを通った升目にしか出ない。面 1 cm2 に
+    # 見える数は 200 × 出る升目の割合 × 半径(升目の単位)÷ 升目(mm)の 2 乗。前の作り(38 mm の升目、半径 0.5〜1.6 mm)は、
+    # 顔 1 枚に 0.1 個しか出ず、働いていなかった(担当 G4 の見積もりと作り。顔に 3〜4 個出すと、若い 2 人も含めて
+    # 全員の点が上がった。確かめ役 g4_1)
+    vm = G.voronoi(G.offset(P, (17.0, 59.0, 43.0)), 1 / 7.0)
     m1, m2, m3 = G.sep(vm.outputs["Color"])
-    mdens = G.mul(G.inp("Moles"), 0.5)
-    mrad = G.madd(m2, 0.028, 0.013)
-    mole = G.mul(G.smooth(vm.outputs["Distance"], mrad, G.mul(mrad, 0.6)), G.smooth(m1, mdens, G.sub(mdens, 0.02)),
-                 G.inv(G.clamp01(G.add(lips, nail))))
-    mel = G.add(mel, G.mul(mole, 0.35))
+    mr4 = G.math("FRACT", G.add(G.mul(m3, 7.31), G.mul(m2, 3.17)))           # 1 つごとの 4 つ目の乱数
+    # 濃い肌の高齢は、頬骨と目の下に、小さく濃い盛り上がった点が増える(70 歳で、片方の頬に 3〜5 個)。15 mm の雑音で
+    # 集まる所と無い所を作る(どの升目にも出すと、等間隔に並んで点描に見えた。確かめ役 fork2 の直接の比べ)。明るい肌の
+    # 高齢は、盛り上がった茶色のいぼが少し増える
+    dpn_zone = G.clamp01(G.add(0.05, cheek, G.mul(under, 0.7)))
+    mclump = G.madd(G.smooth(G.noise(G.offset(P, (71.0, 3.0, 49.0)), 1 / 15.0, 1.0, 0.5), 0.35, 0.65), 1.3, 0.2)
+    # 鼻の頭には出にくくする(照りの真ん中の濃い点は、汚れに見えた。確かめ役 g4_1)
+    mdens = G.mul(G.add(G.mul(G.inp("Moles"), 0.18), G.mul(darkf, aspots, dpn_zone, mclump, 1.4),
+                        G.mul(G.inv(darkf), aspots, aspots, 0.054)), G.madd(G.smooth(nose, 0.5, 0.9), -0.8, 1.0))
+    mrad = G.madd(G.mul(m2, m2), G.madd(G.mul(G.clamp01(G.mul(aspots, 1.5)), darkf), 0.11, 0.125), 0.068)
+    mpresent = G.mul(G.smooth(m1, mdens, G.mul(mdens, 0.7)), G.inv(G.clamp01(G.add(lips, nail))))
+    # 形: 丸を 1.5 mm の雑音でいびつにする(楕円・豆の形)。細かい雑音の縁の崩しは小さく(0.5 mm の波で大きく崩すと、
+    # 小さいほくろが星形になった)。色は芯が濃く、縁へ薄くなる(ぼけの幅は 1 つごとに半径の 1.5〜5 割)
+    medge = G.mul(G.add(G.mul(G.centered(G.noise(G.offset(P, (61.0, 77.0, 3.0)), 1 / 1.5, 1.0, 0.5)), 0.3),
+                        G.mul(G.centered(G.noise(G.offset(P, (25.0, 9.0, 47.0)), 1 / 0.6, 2.0, 0.6)), 0.1)), mrad)
+    mdist = G.add(vm.outputs["Distance"], medge)
+    mole_c = G.mul(G.smooth(mdist, mrad, G.mul(mrad, G.madd(mr4, 0.35, 0.5))), mpresent)
+    # 盛り上がり: 縁から中央へなだらかに高くなる丸い山(高さは 1 つごとに 0.1〜0.4 mm)。凹凸の節が mole × m3 × 0.12 mm を
+    # 高さに足すので、m3 を高さの乱数に置き換える
+    mole = G.mul(G.smooth(mdist, mrad, 0.0), mpresent, 3.3)
+    mstr = G.madd(m3, 0.5, 0.5)                                   # 1 つごとの濃さ 0.5〜1.0
+    m3 = G.madd(G.math("FRACT", G.mul(mr4, 5.7)), 0.75, 0.25)
+    mel = G.add(mel, G.mul(mole_c, mstr, 0.35))
     # しみ・そばかす・ほくろの茶色み(色の節で掛ける)。メラニンを足すだけだと、色の表の濃い側は彩度が落ち、濃い肌の
     # しみが灰色の楕円に見えた(確かめ役 i06、i07)。表皮のメラニンの斑は黄茶に寄る
-    brown = G.clamp01(G.add(G.mul(freckle, 0.5), G.mul(spot, 0.8), G.mul(lspot, 0.8), G.mul(tspot, 0.7), mole))
+    brown = G.clamp01(G.add(G.mul(freckle, 0.5), G.mul(spot, 0.8), G.mul(lspot, 0.8), G.mul(tspot, 0.7), mole_c,
+                            G.mul(dys, 0.4)))
 
     # ひげの剃り跡(男性): 剃ったひげは、毛穴から出た太い毛の軸(太さ 0.1〜0.15 mm の焦茶の短い線)、肌の下に透ける毛
     # (線のまわりの青灰のにじみ)、毛の多い所の全体の青み(青ひげ)に見える。毛は下向きに生えるので、線は縦に長い。
@@ -590,17 +628,27 @@ def build_group(name=GROUP):
     bamt = G.inp("Beard")
     bgray = G.inp("Beard Gray")
     bpatch = G.madd(G.noise(G.offset(P, (87.0, 29.0, 61.0)), 1 / 7.0, 2.0, 0.5), 1.0, 0.25)      # 密度のむら 0.25〜1.25
-    bzone = G.mul(beard, not_lips)
-    bdens = G.clamp01(G.mul(bzone, bamt, bpatch, 1.25))
+    # 場所の重みを 6 mm の雑音で ±3 割ゆらす(重みは面の大きさ 4〜5 mm でしか変わらないので、境がまっすぐ硬く出て
+    # 「口角とほうれい線で急に切れる」と言われた。確かめ役 r3_2)
+    bzone = G.mul(G.clamp01(G.mul(beard, G.madd(G.centered(G.noise(G.offset(P, (87.0, 33.0, 52.0)), 1 / 6.0, 2.0, 0.5)),
+                                              0.5, 1.0))), not_lips)
+    # 毛の出る升目は 8 割まで。1.6 mm の雑音で、まばらな所と密な所を作る(どの升目にも出すと、点の間隔がそろって
+    # 「印刷の網点」に見えた。確かめ役 r3_2)
+    bclump = G.madd(G.noise(G.offset(P, (13.0, 91.0, 27.0)), 1 / 1.6, 2.0, 0.5), 0.7, 0.65)
+    bdens = G.mn(G.mul(bzone, bamt, bpatch, bclump, 1.5), 0.82)
     pb = G.vmath("MULTIPLY", G.offset(P, (29.0, 53.0, 7.0)), (1.0, 1.0, 0.35))
     vb = G.voronoi(pb, 1 / 0.30)
     b1, b2, b3 = G.sep(vb.outputs["Color"])
+    br4 = G.math("FRACT", G.add(G.mul(b1, 7.31), G.mul(b3, 3.17)))           # 1 本ごとの 4 つ目の乱数
     bpres = G.smooth(b1, bdens, G.sub(bdens, 0.06))
-    bpig = G.smooth(b2, bgray, G.add(bgray, 0.06))
+    # 色のある毛: 乱数が白い毛の割合より大きい毛。段の幅 0.06 は、白い毛の割合が 0 のとき全部の毛に色が付くように、
+    # 割合の下に置く(割合の上に置くと、白髪 0 でも毛の 3% が白くなり、27 歳に「白い毛か砂粒」が出た。確かめ役 r3_2)
+    bpig = G.smooth(b2, G.madd(bgray, 1.06, -0.06), G.mul(bgray, 1.06))
     bhair = G.mul(bpres, bpig)                                     # 色のある毛
-    # 毛の半径(升目の 0.22〜0.33 = 0.065〜0.1 mm)。濃い肌は 1.4 倍(暗い肌の上の細い焦茶の線は、顔全体の構図で
-    # 見えなくなった)
-    brad = G.mul(G.madd(b3, 0.11, 0.22), G.madd(darkf, 0.4, 1.0))
+    # 毛の半径(升目の 0.19〜0.39 = 0.055〜0.12 mm。細い毛が多い)。濃い肌は 1.4 倍(暗い肌の上の細い焦茶の線は、
+    # 顔全体の構図で見えなくなった)。太さも濃さもそろうと「大きさと濃さがそろいすぎ」と言われた(確かめ役 r3_2)
+    brad = G.mul(G.madd(G.mul(b3, b3), 0.20, 0.19), G.madd(darkf, 0.4, 1.0))
+    bstr = G.madd(br4, 0.45, 0.55)                                 # 1 本ごとの濃さ 0.55〜1.0
     bdot = G.smooth(vb.outputs["Distance"], brad, G.mul(brad, 0.35))
     bcore = G.mul(bdot, bhair)
     bwhite = G.mul(bdot, bpres, G.inv(bpig))                       # 白い毛の断面(濃い肌の上で、明るい灰色の点に見える)
@@ -608,11 +656,13 @@ def build_group(name=GROUP):
     # 0.3 mm 上へずらして、ぼかして重ねる)
     vb2 = G.voronoi(G.offset(pb, (0.0, 0.0, -0.105)), 1 / 0.30)
     c1, c2, _c3 = G.sep(vb2.outputs["Color"])
-    bhair2 = G.mul(G.smooth(c1, bdens, G.sub(bdens, 0.06)), G.smooth(c2, bgray, G.add(bgray, 0.06)))
+    bhair2 = G.mul(G.smooth(c1, bdens, G.sub(bdens, 0.06)), G.smooth(c2, G.madd(bgray, 1.06, -0.06), G.mul(bgray, 1.06)))
     bhalo = G.mx(G.mul(G.smooth(vb.outputs["Distance"], 0.62, 0.14), bhair),
                  G.mul(G.smooth(vb2.outputs["Distance"], 0.62, 0.14), bhair2, 0.85))
     # 全体の青み(毛の多さ x 色のある毛の割合)。白い毛が増えても 3 割は残す(肌の下の毛根は白くなっても影を落とす)
-    bshade = G.mul(bzone, bamt, G.madd(bgray, -0.7, 1.0), G.madd(bpatch, 0.4, 0.6))
+    # 1.8 mm の雑音で濃さを崩す(一様だと「青灰色が平らな塗りに見える」と言われた。確かめ役 r3_2)
+    bmot = G.madd(G.noise(G.offset(P, (29.0, 71.0, 13.0)), 1 / 1.8, 2.0, 0.55), 0.7, 0.65)
+    bshade = G.clamp01(G.mul(bzone, bamt, G.madd(bgray, -0.7, 1.0), G.madd(bpatch, 0.4, 0.6), bmot))
 
     # 場所ごとのメラニン: 目のまわりは濃く、爪は減らす。
     # 唇のメラニンは、縁では肌のまま、奥で Lip Melanin の割合になる(縁でメラニンだけ先に減ると、明るい桃色の輪が出る)。
@@ -632,14 +682,24 @@ def build_group(name=GROUP):
     # 場所の赤み(頬・鼻・耳・顎)。なめらかな丸い重みのままだと「肌色 1 色に薄い桃色をぼかしただけ」に見えた
     # (確かめ役 i06)。9 mm の雑音で濃い所と薄い所に崩す。強く崩すと(7 mm、幅 1.2)、高齢の頬が赤い地に黄色い島の
     # 浮く発疹に見えた
-    fbreak = G.mx(G.madd(G.centered(G.noise(G.offset(P, (67.0, 25.0, 49.0)), 1 / 9.0, 2.0, 0.5)), 0.9, 1.0), 0.0)
-    # 耳の赤みは、色白で 0.30、濃い肌で 0.10(濃い肌の耳だけ橙に透けて顔と合わなかった。確かめ役 r2_5)
-    # 頬の赤みの形を崩す: 18 mm の雑音で輪郭をゆがめ(0.35〜1.65 倍)、4.5 mm の島で濃淡を付ける(0.65〜1.3 倍)。
-    # 場所の重みは丸いので、そのままだと「丸いぼかしを置いた化粧」「ほお紅」に見えた(確かめ役 r3_1 の 2 人とも)。
-    # 鼻(小鼻)と耳の赤みを少し強める(「鼻の頭・小鼻のわき・耳の赤みがほぼない」)
-    fshape = G.mul(G.madd(G.noise(G.offset(P, (33.0, 5.0, 87.0)), 1 / 18.0, 2.0, 0.5), 1.3, 0.35),
-                   G.madd(G.smooth(G.noise(G.offset(P, (57.0, 81.0, 13.0)), 1 / 4.5, 2.0, 0.5), 0.35, 0.65), 0.65, 0.65))
-    flush_z = G.mul(G.add(G.mul(cheek, fshape, 0.37), G.mul(nose, 0.47), G.mul(ear, G.madd(darkf, -0.28, 0.40)),
+    # 崩し方は入力 Flush Break で決める(0 = 子どもの、境目のぼけたなめらかな丸い赤み。1 = 大人の、不ぞろいな形)。
+    # 子どもの頬の赤みを大人と同じに崩すと、発疹・湿疹に見えた(依頼者の一覧の絵の 8 歳)
+    fb = G.inp("Flush Break")
+    n9 = G.centered(G.noise(G.offset(P, (67.0, 25.0, 49.0)), 1 / 9.0, 2.0, 0.5))
+    fbreak = G.mx(G.madd(n9, G.madd(fb, 0.5, 0.15), 1.0), 0.0)
+    # 耳の赤みは、色白で 0.40、濃い肌で 0.12(濃い肌の耳だけ橙に透けて顔と合わなかった。確かめ役 r2_5)
+    # 頬の赤みの形: 場所の重みは丸いので、そのままだと「丸いぼかしを置いた化粧」「ほお紅」に見えた(確かめ役 r3_1 の
+    # 2 人とも)。重みに 22 mm と 9 mm の雑音を足してからなだらかな段で切り、輪郭だけを不ぞろいにする(担当 R4 の作り)。
+    # 中は 4.5 mm の雑音で ±2 割の濃淡だけにする。4.5 mm の島で 0.65〜1.3 倍に切り分けると、縁のはっきりした斑になり
+    # 「炎症」「湿疹の一歩手前」「発疹寄り」と言われた(確かめ役 r3_2 と fork2 の直接の比べの 5 人)。
+    # 左右の頬で濃さを変える(70 mm の雑音で ±2 割。「両頬の赤みが左右対称の丸で頬紅に見える」)
+    n22 = G.centered(G.noise(G.offset(P, (33.0, 5.0, 87.0)), 1 / 22.0, 1.0, 0.5))
+    cheek_irr = G.smooth(G.add(cheek, G.mul(G.add(G.mul(n22, 0.45), G.mul(n9, 0.12)), G.smooth(cheek, 0.02, 0.3))),
+                         0.15, 0.85)
+    cheek_f = G.mix(fb, cheek, cheek_irr)
+    fsoft = G.madd(G.mul(G.centered(G.noise(G.offset(P, (57.0, 81.0, 13.0)), 1 / 4.5, 2.0, 0.5)), fb), 0.3, 1.0)
+    flr = G.madd(G.mul(G.centered(G.noise(G.offset(P, (5.0, 61.0, 23.0)), 1 / 70.0, 1.0, 0.5)), fb), 0.5, 1.0)
+    flush_z = G.mul(G.add(G.mul(cheek_f, fsoft, flr, 0.36), G.mul(nose, 0.47), G.mul(ear, G.madd(darkf, -0.28, 0.40)),
                           G.mul(chin, 0.17)), fbreak)
     # まだらは頬・鼻・顎で強く、額で弱い
     mot_z = G.add(0.8, G.mul(cheek, 0.5), G.mul(nose, 0.4), G.mul(chin, 0.3), G.mul(forehead, -0.2))
@@ -661,10 +721,12 @@ def build_group(name=GROUP):
         n = G.centered(G.noise(G.offset(q, off), 1 / 8.0, 1.0, 0.5))
         return G.smooth(G.math("ABSOLUTE", n), 0.016, 0.0)
 
-    cisl = G.smooth(G.noise(G.offset(P, (41.0, 7.0, 59.0)), 1 / 7.0, 1.0, 0.5), 0.50, 0.62)
+    # 3 つの向きの線を重ね、出る島を広げて、色は薄くする(濃い線が 1 本だけ離れて出ると「赤い短い筋が 1 本だけ浮いて
+    # 傷に見える」と言われた。確かめ役 fork2 の直接の比べ)
+    cisl = G.smooth(G.noise(G.offset(P, (41.0, 7.0, 59.0)), 1 / 7.0, 1.0, 0.5), 0.46, 0.60)
     czone = G.clamp01(G.sub(G.add(cheek, G.mul(nose, 0.8)), G.mul(eye, 0.5)))
-    cap = G.mul(G.mx(vessel(0.35, (67.0, 31.0, 83.0)), vessel(-0.5, (15.0, 93.0, 37.0))), cisl, czone,
-                G.inp("Capillaries"), not_lips)
+    cap = G.mul(G.mx(G.mx(vessel(0.35, (67.0, 31.0, 83.0)), vessel(-0.5, (15.0, 93.0, 37.0))),
+                     vessel(0.9, (43.0, 57.0, 9.0))), cisl, czone, G.inp("Capillaries"), not_lips)
     blood = G.add(G.inp("Blood"),
                   G.mul(G.inp("Mottle"), mot_z, G.add(G.mul(blot, 0.18), G.mul(mid, 0.16), G.mul(fine, 0.16),
                                                     G.mul(speck, 0.28))),
@@ -698,10 +760,15 @@ def build_group(name=GROUP):
     col = G.mixc(thin, ta.outputs["Color"], tb.outputs["Color"])
     # 赤みと唇の赤は色の表から出る(血を浅い層に置く前の表は藤色に寄り、赤へ寄せる色を掛けて直していた)
     # しみ・そばかす・ほくろを黄茶へ寄せる
-    col = G.mixc(G.mul(brown, 0.8), col, (1.0, 0.85, 0.64, 1.0), blend="MULTIPLY")
-    col = G.mixc(G.mul(cap, 0.7), col, (1.0, 0.62, 0.64, 1.0), blend="MULTIPLY")       # 毛細血管の赤い線
-    # ほくろは焦茶に(メラニンを足すだけだと、濃い肌では色の表の端で彩度が落ち、灰緑の汚れに見えた。確かめ役 r2_2、r2_3)
-    col = G.mixc(G.mul(mole, 0.8), col, (0.52, 0.36, 0.27, 1.0), blend="MULTIPLY")
+    # 明るい肌では、黄へ寄せすぎない(赤を保って緑と青だけ減らすと、「しみが彩度の高い橙色で、絵の具を置いたよう」と
+    # 言われた。確かめ役 r3_2。実物は灰みの茶色)
+    col = G.mixc(G.mul(brown, 0.8), col, G.mixc(darkf, (0.94, 0.83, 0.72, 1.0), (1.0, 0.85, 0.64, 1.0)),
+                 blend="MULTIPLY")
+    col = G.mixc(G.mul(cap, 0.5), col, (1.0, 0.62, 0.64, 1.0), blend="MULTIPLY")       # 毛細血管の赤い線
+    # ほくろは焦茶に(メラニンを足すだけだと、濃い肌では色の表の端で彩度が落ち、灰緑の汚れに見えた。確かめ役 r2_2、r2_3)。
+    # 色みは 1 つごとに、赤みの茶から灰みの焦茶まで変える
+    col = G.mixc(G.mul(mole_c, mstr, 0.8), col, G.mixc(mr4, (0.60, 0.39, 0.27, 1.0), (0.46, 0.35, 0.29, 1.0)),
+                 blend="MULTIPLY")
     # 濃い肌の目のまわりと口のまわりは暗い(色みを変えずに暗くする)。「濃い肌は赤茶 1 色に近く、目のまわり・口の
     # まわりの暗い所の差が形の影だけで出ている」と言われた(確かめ役 r3_1 の 2 人とも)
     col = G.mixc(G.mul(darkf, G.clamp01(G.add(G.mul(eye, 0.42), G.mul(bzone, 0.3)))), col, (0.78, 0.76, 0.76, 1.0),
@@ -712,10 +779,12 @@ def build_group(name=GROUP):
     col = G.mixc(G.mul(bhalo, 0.85), col, G.mixc(darkf, (0.66, 0.74, 0.87, 1.0), (0.70, 0.69, 0.70, 1.0)),
                  blend="MULTIPLY")
     # 毛の軸の色は、明るい肌では焦茶(真っ黒だと黒ごまに見える)、濃い肌では黒に近く(薄いと見えない)
-    col = G.mixc(G.mul(bcore, G.madd(b1, 0.5, 0.65)), col,
+    col = G.mixc(G.mul(bcore, bstr), col,
                  G.mixc(darkf, (0.28, 0.24, 0.23, 1.0), (0.14, 0.12, 0.115, 1.0)), blend="MULTIPLY")
-    # 白い毛の点は弱く(0.45 では、濃い肌の顎が「砂をまぶしたようにざらつく」と言われた。確かめ役 r3_1)
-    col = G.mixc(G.mul(bwhite, 0.25), col, (0.62, 0.58, 0.55, 1.0))
+    # 白い毛は、灰色の短い線にする(濃さは 1 本ごとに 0.18〜0.42)。明るい色の丸い点を 0.45 で混ぜると、濃い肌の顎が
+    # 「砂をまぶしたようにざらつく」「粟粒」と言われ(確かめ役 r3_1、r3_2)、0.25 に下げると見えなくなって「70 歳なのに
+    # 毛の点が黒だけ」と言われた(r3_2)
+    col = G.mixc(G.mul(bwhite, G.madd(br4, 0.24, 0.18)), col, (0.50, 0.47, 0.45, 1.0))
     # 目の下の青み(薄い皮膚の下の静脈)。7 mm の雑音で濃さを崩す(左右同じ形の灰色の半月に見えた。確かめ役 fork1_r1_vs_r2)
     ubreak = G.madd(G.noise(G.offset(P, (49.0, 37.0, 21.0)), 1 / 7.0, 2.0, 0.5), 0.9, 0.3)
     col = G.mixc(G.mul(under, G.inp("Under Eye"), ubreak, 0.8), col, (0.82, 0.83, 0.99, 1.0), blend="MULTIPLY")

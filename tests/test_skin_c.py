@@ -118,6 +118,19 @@ class TestParams(unittest.TestCase):
         self.assertLess(c["Pores"], 0.4 * a["Pores"])
         self.assertEqual(c["Wrinkles"], 0.0)
         self.assertGreater(c["Flush"], a["Flush"])
+        # 子ども(13 歳まで)の頬の赤みは、境目のぼけたなめらかな赤み(崩さない)。大人と同じに崩すと、発疹・湿疹に見えた。
+        # 血色のむらも大人より少ない。14 歳から少しずつ崩れ、21 歳で大人と同じ
+        for age in (0, 4, 8, 13):
+            self.assertEqual(params.derive(age=age, tone=0.0)["Flush Break"], 0.0, age)
+        self.assertEqual(a["Flush Break"], 1.0)
+        self.assertEqual(params.derive(age=21, tone=0.0)["Flush Break"], 1.0)
+        mid = [params.derive(age=g, tone=0.0)["Flush Break"] for g in (14, 16, 18, 20)]
+        self.assertTrue(all(0.0 < p < q < 1.0 for p, q in zip(mid, mid[1:])), mid)
+        self.assertLess(mid[0], 0.2)
+        self.assertLess(c["Mottle"], a["Mottle"] - 0.05)
+        self.assertLess(params.derive(age=8, tone=0.0)["Mottle"], 0.3)
+        self.assertEqual(c["Beard"], 0.0)
+        self.assertLess(c["Redness Spots"], 0.15)
 
     def test_dark_skin_trends(self):
         light, dark = params.derive(age=60, tone=0.1, freckles=0.8), params.derive(age=60, tone=0.85, freckles=0.8)
@@ -125,6 +138,8 @@ class TestParams(unittest.TestCase):
         self.assertLess(dark["Wrinkles"], light["Wrinkles"])          # 濃い肌はしわが遅い
         self.assertLess(dark["Freckles"], light["Freckles"])
         self.assertGreater(dark["Lip Melanin"], light["Lip Melanin"])
+        self.assertEqual(light["Saturation"], 1.0)
+        self.assertTrue(1.08 < dark["Saturation"] < 1.16, dark["Saturation"])     # 1.2 では橙に寄った
 
     def test_lips_and_edge_specular_rules(self):
         yf, ym = params.derive(age=25, tone=0.2, sex=0.0), params.derive(age=25, tone=0.2, sex=1.0)
@@ -230,8 +245,7 @@ class TestParams(unittest.TestCase):
                         params.derive(age=70, sex=1.0, tone=0.2)["Beard Gray"])
 
     def test_color_layer_rules(self):
-        """色の層: 20 代は頬・鼻の赤みと吹き出物の跡が出る。しみは 60 代から多い(45 歳は、材質の数の倍率 1.47 を
-        掛けて前の版と同じ数)。"""
+        """色の層: 20 代は頬・鼻の赤みと吹き出物の跡が出る。しみは 60 代から多い(45 歳は少しだけ)。"""
         young, adult = params.derive(age=22, tone=0.22), params.derive(age=38, tone=0.22)
         self.assertGreater(young["Under Eye"], 0.25)              # 目の下の青みは、若い肌にも薄く出る
         self.assertGreater(params.derive(age=70, tone=0.22)["Under Eye"], young["Under Eye"] + 0.25)
@@ -241,7 +255,7 @@ class TestParams(unittest.TestCase):
         self.assertGreater(young["Redness Spots"], adult["Redness Spots"] + 0.1)
         self.assertLess(young["Redness Spots"], 0.3)
         m45 = params.derive(age=45, tone=0.12, sun=0.4)
-        self.assertAlmostEqual(m45["Age Spots"] * 1.1 / 0.75, 0.26 * 0.81, delta=0.01)
+        self.assertTrue(0.12 < m45["Age Spots"] < 0.2, m45["Age Spots"])
         self.assertGreater(params.derive(age=60, tone=0.36, sun=0.4)["Age Spots"], 0.45)
         self.assertGreater(params.derive(age=75, tone=0.14, sun=0.5)["Age Spots"], 0.9)
         self.assertGreater(params.derive(age=70, tone=0.78, sun=0.3)["Age Spots"], 0.3)
