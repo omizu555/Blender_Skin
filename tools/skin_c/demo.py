@@ -67,32 +67,25 @@ def set_viewport(body, shading):
 
 def build_in_blender(a):
     import bpy
-    for p in (ROOT / "blender" / "addons", ROOT / "tools", ROOT / "tools" / "real_portrait", ROOT / "tools" / "skin_c"):
+    for p in (ROOT / "blender" / "addons", ROOT / "tools" / "skin_c"):
         if str(p) not in sys.path:
             sys.path.insert(0, str(p))
     bpy.ops.wm.open_mainfile(filepath=str(Path(a.bench).resolve() / a.name / "scene.blend"))
     import bench_render as br
-    import build_scene as bs
+    import bench_scene as bsc
     from skin_c import api
     scene = bpy.context.scene
     body = bpy.data.objects["FaceCHuman"]
-    for o in bpy.data.objects:                         # 確かめの絵と同じく、髪の毛は隠す(額を見せる)
+    bsc.hide_hair()                                    # 確かめの絵と同じく、髪の毛は隠す(額を見せる)
+    for o in bpy.data.objects:
         if o.type == "CURVES" and o.name.startswith("FaceCHair"):
-            o.hide_render = True
             o.hide_viewport = True
-    L = {**bs.LIGHTS, **br.BENCH_LIGHTS}
-    bs.setup_lighting(scene, body, L=L)
-    bs.eye_catchlight(body, L=L)
-    vs = scene.view_settings
-    saved = {k: getattr(vs, k) for k in ("view_transform", "look", "gamma")}
-    bs.setup_render(scene, 128, 100, "ACCURATE")
-    for k, v in saved.items():
-        setattr(vs, k, v)
-    vs.exposure = L["exposure"]
+    bsc.setup_render(scene, 128, 100, "ACCURATE")
+    scene.view_settings.exposure = bsc.exposure(scene)
     scene.cycles.preview_samples = a.preview_samples
     scene.cycles.use_preview_denoising = True
     mat = api.apply(body, **json.loads(a.master))
-    _crown, eye = bs.head_points(body)
+    _crown, eye = bsc.points(scene)
     br.place_camera(scene, eye, br.VIEWS["face"])
     n = set_viewport(body, a.shading)
     out = Path(a.out).resolve()

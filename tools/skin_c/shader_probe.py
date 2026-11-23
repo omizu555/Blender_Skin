@@ -18,6 +18,7 @@ EEVEE は組み立て直す(1 回 約 10 秒。その間、3D ビューの肌は
 """
 import json
 import os
+import random
 import subprocess
 import sys
 import time
@@ -109,16 +110,23 @@ def main():
     except AttributeError:
         pass
     verbose = "--verbose" in sys.argv
-    extra = 3 + int(time.time()) % 60                    # 余分な節点の数(起動のたびに変える)
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-    cmd = [BLENDER, "-b", "--factory-startup", "-P", str(Path(__file__).resolve()), "--", str(extra)]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-    lines = [ln for ln in r.stdout.splitlines() if ln.startswith("[probe-json] ")]
-    if r.returncode != 0 or not lines:
-        print(r.stdout[-1500:], r.stderr[-1500:])
-        raise SystemExit("測れませんでした")
-    res = json.loads(lines[-1][len("[probe-json] "):])
-    first, check = res["first"], res["check"]
+    rng = random.Random()
+    for attempt in range(3):
+        # 余分な節点の数(起動のたびに変える)。前に測ったときと同じ数だと、ドライバーが覚えているシェーダーが使い回され、
+        # 最初の組み立てが速すぎて判定できない。そのときは数を変えてやり直す
+        extra = 3 + rng.randrange(200)
+        cmd = [BLENDER, "-b", "--factory-startup", "-P", str(Path(__file__).resolve()), "--", str(extra)]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        lines = [ln for ln in r.stdout.splitlines() if ln.startswith("[probe-json] ")]
+        if r.returncode != 0 or not lines:
+            print(r.stdout[-1500:], r.stderr[-1500:])
+            raise SystemExit("測れませんでした")
+        res = json.loads(lines[-1][len("[probe-json] "):])
+        first, check = res["first"], res["check"]
+        if first >= 3.0 and check >= 0.5 * first:
+            break
+        print(f"[probe] シェーダーが使い回された(最初の組み立て {first:.1f} 秒)。数を変えてやり直す", flush=True)
     if verbose:
         for name, t in res["states"]:
             print(f"  {name}: {t:.2f} 秒")
@@ -126,7 +134,7 @@ def main():
     print(f"[probe] 最初の組み立て {first:.1f} 秒、値を変えた {len(ts)} 状態は {min(ts):.1f}〜{max(ts):.1f} 秒、"
           f"節点を 1 つ足すと {check:.1f} 秒")
     if first < 3.0 or check < 0.5 * first:
-        print("[probe] 判定できません(シェーダーが使い回されたか、組み立てが速すぎる)。もう一度動かしてください")
+        print("[probe] 判定できません(3 回ともシェーダーが使い回されたか、組み立てが速すぎる)")
         raise SystemExit(2)
     redo = [(n, t) for n, t in res["states"] if t > 0.5 * first]
     for n, t in redo:

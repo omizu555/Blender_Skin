@@ -42,29 +42,19 @@ def cell_name(age, tone):
 
 def render_in_blender(a):
     import bpy
-    for p in (ROOT / "blender" / "addons", ROOT / "tools", ROOT / "tools" / "real_portrait", ROOT / "tools" / "skin_c"):
+    for p in (ROOT / "blender" / "addons", ROOT / "tools" / "skin_c"):
         if str(p) not in sys.path:
             sys.path.insert(0, str(p))
     bpy.ops.wm.open_mainfile(filepath=str(Path(a.blend).resolve()))
     import bench_render as br
-    import build_scene as bs
+    import bench_scene as bsc
     from skin_c import api
     scene = bpy.context.scene
     body = bpy.data.objects["FaceCHuman"]
-    for o in bpy.data.objects:
-        if o.type == "CURVES" and o.name.startswith("FaceCHair"):
-            o.hide_render = True
-    L = {**bs.LIGHTS, **br.BENCH_LIGHTS}
-    bs.setup_lighting(scene, body, L=L)
-    bs.eye_catchlight(body, L=L)
-    exposure = L["exposure"]
-    vs = scene.view_settings
-    saved = {k: getattr(vs, k) for k in ("view_transform", "look", "gamma")}
-    bs.setup_render(scene, a.samples, a.res, "ACCURATE")
-    for k, v in saved.items():
-        setattr(vs, k, v)
-    vs.exposure = exposure
-    _crown, eye = bs.head_points(body)
+    bsc.hide_hair()
+    bsc.setup_render(scene, a.samples, a.res, "ACCURATE")
+    scene.view_settings.exposure = bsc.exposure(scene)
+    _crown, eye = bsc.points(scene)
     br.place_camera(scene, eye, br.VIEWS[a.view])
     scene.render.resolution_percentage = a.res
     out = Path(a.out).resolve()

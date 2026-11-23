@@ -13,8 +13,13 @@
 
 ## 入れ方
 
-Face C と同じく、リポジトリの `blender` フォルダを Blender の Script Directories に登録して使う（`docs/manual/face_c.md` の「入れ方」）。
-登録済みなら、「Edit > Preferences > Add-ons」で「Skin C」を探して有効にするだけでよい。
+このフォルダの `blender` フォルダ（`E:\temp\BlenderAnime\Blender_Skin\blender`）を、Blender の Script Directories に登録して使う。
+依頼者の Blender は登録済みで、Skin C も有効になっている。
+
+1. 「Edit > Preferences > File Paths」の「Script Directories」で「+」を押し、`E:\temp\BlenderAnime\Blender_Skin\blender` を選ぶ。名前は何でもよい（例: `Blender_Skin`）。
+2. Blender を再起動する。
+3. 「Edit > Preferences > Add-ons」で「Skin C」を探して有効にする。
+
 切るときは、同じ画面で「Skin C」のチェックを外す。
 
 ## すぐ試す（お試し用の場面）
@@ -26,7 +31,7 @@ python tools/skin_c/demo.py
 ```
 
 `output/skin_c/skin_c_demo_s1.blend` 〜 `s6.blend` ができる（6 人。22 歳の明るい肌、27 歳の濃い肌、45 歳の色白、60 歳の中間、75 歳の色白、70 歳の濃い肌）。
-確かめ用の頭（`tmp/skin_c/bench`）が無いときは、先に `python tools/skin_c/bench_build.py` で作る。
+確かめ用の頭（`tmp/skin_c/bench`）が無いときは、先に `python tools/skin_c/bench_build.py` で作る（頭を作るときだけ、TOOL_C（`E:\temp\BlenderAnime\TOOL_C`）の顔の道具を使う）。
 
 1. ファイルを Blender で開く。3D ビューはカメラからの「マテリアルプレビュー」になっていて、体が選ばれている。
 2. N キーのサイドバーの「Skin C」タブで、「年齢」や「肌の色」を動かす。つまみは、付けてある肌の値になっている。
@@ -101,7 +106,7 @@ EEVEE は 1 つの材質が読める頂点の情報の数に上限があり、�
 
 ```python
 import sys
-sys.path.insert(0, r"E:\temp\BlenderAnime\TOOL_C\blender\addons")
+sys.path.insert(0, r"E:\temp\BlenderAnime\Blender_Skin\blender\addons")
 from skin_c import api
 
 mat = api.apply(obj, age=45, tone=0.4, sex=1.0)     # 肌を付ける(上の表のつまみを名前で渡す)

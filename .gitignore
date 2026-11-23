@@ -1,0 +1,9 @@
+# 試しの記録・確かめ用の頭・確かめ役の答え(tmp/skin_c)と、お試し用の場面・依頼者に見せる絵(output/skin_c)は git に入れない
+tmp/
+output/
+__pycache__/
+*.pyc
+*.blend
+*.blend1
+.claude/settings.local.json
+.claude/worktrees/

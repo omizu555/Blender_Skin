@@ -1,20 +1,26 @@
 """肌の確かめ用の頭(年齢と肌の色の違う 6 人)を作る。1 人 30 秒ほど。作った場面は使い回す。
 
-  python tools/skin_c/bench_build.py [--only s1,s3] [--out tmp/skin_c/bench]
+  python tools/skin_c/bench_build.py [--only s1,s3] [--out tmp/skin_c/bench] [--tool-c E:/temp/BlenderAnime/TOOL_C]
+  python tools/skin_c/bench_build.py --bake-only [--only s1,s3]      光と頭の点を焼き込み直すだけ
 
-各人: face_c のプリセットを読み、髪を額の出る形にし、必要なら年を取らせ(face_c の age.aged_values)、
-tools/real_portrait/build_scene.py で目・まつ毛・口の中・髪・服まで組み立てて <out>/<名前>/scene.blend に保存する。
+頭を作るには TOOL_C(キャラクターデザインツール。E:/temp/BlenderAnime/TOOL_C)が要る。--tool-c か、環境変数
+SKIN_C_TOOL_C でその場所を渡す。描く台本(bench_render.py など)は、作った場面だけで動き、TOOL_C は要らない。
+
+各人: TOOL_C の face_c のプリセットを読み、髪を額の出る形にし、必要なら年を取らせ(face_c の age.aged_values)、
+TOOL_C の tools/real_portrait/build_scene.py で目・まつ毛・口の中・髪・服まで組み立てて <out>/<名前>/scene.blend に
+保存する。続けて、確かめ用の光と頭の点(目の中間と頭頂)を場面に焼き込む(bench_scene.bake)。
 肌は bench_render.py が SkinC に差し替える。
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "blender" / "addons"))
 BLENDER = r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
+TOOL_C = os.environ.get("SKIN_C_TOOL_C", r"E:\temp\BlenderAnime\TOOL_C")
 
 # 名前: (プリセット, 形の年齢(None はそのまま), 元の年齢, 髪の形, 髪のメラニン(None はそのまま), 肌のつまみ)
 SUBJECTS = {
@@ -33,10 +39,11 @@ LABELS = {
 }
 
 
-def make_preset(name, out):
+def make_preset(name, out, tool_c):
     src, years, base, style, hair_mel, _m = SUBJECTS[name]
-    v = json.loads((ROOT / "presets" / "face" / f"{src}.json").read_text(encoding="utf-8"))
+    v = json.loads((tool_c / "presets" / "face" / f"{src}.json").read_text(encoding="utf-8"))
     if years is not None:
+        sys.path.insert(0, str(tool_c / "blender" / "addons"))
         from face_c import age
         v = age.aged_values(v, years, base_years=base, macro="set", allow_male=True)
     hair = dict(v.get("hair") or {})
@@ -55,32 +62,75 @@ def make_preset(name, out):
     return p
 
 
+def run(cmd, log):
+    """Blender を呼ぶ。まれに落ちる(EXCEPTION_ACCESS_VIOLATION)ので 3 回までやり直す。返り値 (成否, 回数)。"""
+    for tries in range(1, 4):
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        log.write_text(r.stdout + "\n" + r.stderr, encoding="utf-8")
+        if r.returncode == 0:
+            return True, tries
+    return False, 3
+
+
+def bake(blend, tool_c, log):
+    """場面に光と頭の点を焼き込む(Blender を呼んで、この台本の Blender の中の役を動かす)。"""
+    cmd = [BLENDER, "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(Path(__file__).resolve()), "--",
+           "--bake-blend", str(blend), "--tool-c", str(tool_c)]
+    return run(cmd, log)
+
+
 def main():
+    if "--" in sys.argv:                               # Blender の中: 光と頭の点を焼き込む
+        argv = sys.argv[sys.argv.index("--") + 1:]
+        ap = argparse.ArgumentParser()
+        ap.add_argument("--bake-blend", required=True)
+        ap.add_argument("--tool-c", required=True)
+        a = ap.parse_args(argv)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import bench_scene
+        print("[bake] lights", bench_scene.bake(a.bake_blend, a.tool_c), flush=True)
+        return
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except AttributeError:
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
     ap.add_argument("--out", default=str(ROOT / "tmp" / "skin_c" / "bench"))
+    ap.add_argument("--tool-c", default=TOOL_C, help="TOOL_C の根のフォルダ(face_c と build_scene.py を使う)")
+    ap.add_argument("--bake-only", action="store_true", help="頭は作り直さず、光と頭の点を焼き込み直すだけ")
     a = ap.parse_args()
     out = Path(a.out).resolve()
+    tool_c = Path(a.tool_c).resolve()
+    if not (tool_c / "tools" / "real_portrait" / "build_scene.py").exists():
+        raise SystemExit(f"TOOL_C が見つかりません({tool_c})。--tool-c か環境変数 SKIN_C_TOOL_C で場所を渡してください")
     names = [n for n in a.only.split(",") if n] or list(SUBJECTS)
+    failed = []
     for name in names:
-        preset = make_preset(name, out)
         d = out / name
-        d.mkdir(parents=True, exist_ok=True)
-        cmd = [BLENDER, "-b", "--factory-startup", "-P", str(ROOT / "tools" / "real_portrait" / "build_scene.py"), "--",
-               "--preset", str(preset), "--hair", "face_c", "--hair-style", SUBJECTS[name][3],
-               "--hair-melanin", str(HAIR_MELANIN[name]), "--out", str(d), "--no-render", "--samples", "64"]
         blend = d / "scene.blend"
-        if blend.exists():
-            blend.unlink()
-        ok, tries = False, 0
-        while not ok and tries < 3:                    # Blender がまれに落ちる(EXCEPTION_ACCESS_VIOLATION)のでやり直す
-            tries += 1
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            (d / "build_log.txt").write_text(r.stdout + "\n" + r.stderr, encoding="utf-8")
-            ok = blend.exists() and r.returncode == 0
-        print(f"{name}: {'ok' if ok else 'NG'} ({tries} try) {blend}", flush=True)
+        if not a.bake_only:
+            preset = make_preset(name, out, tool_c)
+            d.mkdir(parents=True, exist_ok=True)
+            cmd = [BLENDER, "-b", "--factory-startup", "-P", str(tool_c / "tools" / "real_portrait" / "build_scene.py"),
+                   "--", "--preset", str(preset), "--hair", "face_c", "--hair-style", SUBJECTS[name][3],
+                   "--hair-melanin", str(HAIR_MELANIN[name]), "--out", str(d), "--no-render", "--samples", "64"]
+            if blend.exists():
+                blend.unlink()
+            ok, tries = run(cmd, d / "build_log.txt")
+            ok = ok and blend.exists()
+            print(f"{name}: 組み立て {'ok' if ok else 'NG'}({tries} 回) {blend}", flush=True)
+            if not ok:
+                failed.append(name)
+                continue
+        ok, tries = bake(blend, tool_c, d / "bake_log.txt")
+        print(f"{name}: 光と頭の点の焼き込み {'ok' if ok else 'NG'}({tries} 回)", flush=True)
+        if not ok:
+            failed.append(name)
     (out / "subjects.json").write_text(json.dumps({n: {"master": SUBJECTS[n][5], "label": LABELS[n]} for n in SUBJECTS},
                                                   ensure_ascii=False, indent=1), encoding="utf-8")
+    if failed:
+        raise SystemExit(f"失敗: {failed}(<out>/<名前>/build_log.txt、bake_log.txt を見る)")
 
 
 if __name__ == "__main__":

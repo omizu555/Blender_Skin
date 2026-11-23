@@ -1,4 +1,4 @@
-"""試験用の頭の場面(build_scene.py が保存した scene.blend)を開き、SkinC の肌を付けて決まった構図を描く。
+"""確かめ用の頭の場面(tmp/skin_c/bench/<名前>/scene.blend)を開き、SkinC の肌を付けて決まった構図を描く。
 
   blender -b --factory-startup -P tools/skin_c/bench_render.py -- --blend <scene.blend> --out <dir> --name s1
       [--master '{"age":31,"tone":0.12}']   上の段のつまみ(params.MASTER)
@@ -7,8 +7,10 @@
       [--samples 128] [--res 100]
       [--keep]                              肌を差し替えず、場面の元の材質のまま描く(比べ用)
       [--save <blend>]                      描いた後の場面を保存する
+      [--ev 0]                              露出の足し引き(段)
 
 出力: <dir>/<name>_<view>.png
+光と頭の点は、場面に焼き込んだもの(bench_scene.py)を使う。頬の寄り(cheek)は、キーを顔の反対側へ移して描く。
 """
 import argparse
 import json
@@ -21,7 +23,7 @@ import bpy
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[2]
-for _p in (ROOT / "blender" / "addons", ROOT / "tools", ROOT / "tools" / "real_portrait"):
+for _p in (ROOT / "blender" / "addons", ROOT / "tools" / "skin_c"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
@@ -36,11 +38,6 @@ VIEWS = {
     "rake": {"off": (-0.040, 0.0, -0.047), "h": 0.070, "lens": 200.0, "yaw": -32.0, "res": (1400, 1000)},
     "brow": {"off": (0.0, 0.0, 0.035), "h": 0.070, "lens": 200.0, "yaw": 0.0, "res": (1400, 1000)},
 }
-
-
-# 確かめ用の光(build_scene の LIGHTS に重ねる)。キーを小さめにして照りと凹凸を見やすく、縁の光は白に
-BENCH_LIGHTS = {"key_size": 0.5, "key_w": 55.0, "fill_w": 12.0, "rim_l_w": 10.0, "rim_r_w": 14.0,
-                "rim_color": (1.0, 0.95, 0.9), "top_w": 2.0, "world": 0.15, "exposure": -0.6}
 
 
 def log(msg):
@@ -83,27 +80,20 @@ def main():
     ap.add_argument("--res", type=int, default=100)
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--save", default="")
-    ap.add_argument("--keep-lights", action="store_true", help="場面の光をそのまま使う")
-    ap.add_argument("--lights", default="{}", help="BENCH_LIGHTS に重ねる値(JSON)")
     ap.add_argument("--ev", type=float, default=0.0, help="露出の足し引き(段)")
     ap.add_argument("--no-denoise", action="store_true", help="ノイズ除去を切る(細部の確かめ用)")
     ap.add_argument("--prefilter", default="ACCURATE", help="ノイズ除去の補助の絵の前処理(ACCURATE、FAST、NONE)")
-    ap.add_argument("--py", default="", help="肌を付けた後に実行する python(名前 bs、body、scene、bpy、api が使える)")
+    ap.add_argument("--py", default="", help="肌を付けた後に実行する python(名前 bsc、body、scene、bpy、api が使える)")
     a = ap.parse_args(argv)
     t0 = time.time()
     bpy.ops.wm.open_mainfile(filepath=str(Path(a.blend).resolve()))
-    import build_scene as bs
+    import bench_scene as bsc
     from skin_c import api
     scene = bpy.context.scene
     body = bpy.data.objects["FaceCHuman"]
-    for o in bpy.data.objects:                         # 髪の毛は描かない(額を隠す。地肌の覆いだけ残す)
-        if o.type == "CURVES" and o.name.startswith("FaceCHair"):
-            o.hide_render = True
-    if not a.keep_lights:
-        L = {**bs.LIGHTS, **BENCH_LIGHTS, **json.loads(a.lights)}
-        bs.setup_lighting(scene, body, L=L)
-        bs.eye_catchlight(body, L=L)
-        scene.view_settings.exposure = L["exposure"] + a.ev
+    _crown, eye = bsc.points(scene)
+    bsc.hide_hair()
+    scene.view_settings.exposure = bsc.exposure(scene) + a.ev
     if not a.keep:
         master = json.loads(a.master)
         mat = api.apply(body, overrides=json.loads(a.overrides), **master)
@@ -112,16 +102,11 @@ def main():
         log(f"入力: { {k: round(v, 3) for k, v in st['applied'].items() if k not in ('Scale',)} }")
     if a.py:
         code = Path(a.py).read_text(encoding="utf-8")
-        exec(compile(code, a.py, "exec"), {"bs": bs, "body": body, "scene": scene, "bpy": bpy, "api": api,
+        exec(compile(code, a.py, "exec"), {"bsc": bsc, "body": body, "scene": scene, "bpy": bpy, "api": api,
                                            "__name__": "bench"})
-    vs = scene.view_settings
-    saved = {k: getattr(vs, k) for k in ("view_transform", "look", "exposure", "gamma")}
-    bs.setup_render(scene, a.samples, a.res, a.prefilter)
-    for k, v in saved.items():
-        setattr(vs, k, v)
+    bsc.setup_render(scene, a.samples, a.res, a.prefilter)
     if a.no_denoise:
         scene.cycles.use_denoising = False
-    _crown, eye = bs.head_points(body)
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     key = bpy.data.objects.get("RealKey")
@@ -130,7 +115,7 @@ def main():
         place_camera(scene, eye, VIEWS[name])
         if key is not None:
             key.location, key.rotation_euler = key_home[0].copy(), key_home[1].copy()
-            if VIEWS[name].get("key_flip") and not a.keep_lights:
+            if VIEWS[name].get("key_flip"):
                 key.location.x = 2.0 * eye[0] - key.location.x
                 key.rotation_euler = (Vector(eye) - key.location).to_track_quat("-Z", "Y").to_euler()
         scene.render.resolution_percentage = a.res

@@ -1,0 +1,6 @@
+# 改行は LF にそろえる(Windows の道具で書き換えても CRLF にしない)
+* text=auto eol=lf
+*.blend binary
+*.png binary
+*.jpg binary
+*.exr binary
