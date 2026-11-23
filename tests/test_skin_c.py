@@ -12,6 +12,18 @@ import biophys  # noqa: E402
 import params  # noqa: E402
 
 
+def load_fuzz():
+    """fuzz.py を Blender の外で読む(bpy は空の代わりを入れ、相対の import は params を直に渡す)。strands と flow は
+    numpy だけで動く。"""
+    import types
+    sys.modules.setdefault("bpy", types.ModuleType("bpy"))
+    src = (ROOT / "blender" / "addons" / "skin_c" / "fuzz.py").read_text(encoding="utf-8")
+    mod = types.ModuleType("skin_c_fuzz")
+    mod.params = params
+    exec(compile(src.replace("from . import params", ""), "fuzz.py", "exec"), mod.__dict__)
+    return mod
+
+
 def lab(rgb):
     xyz = np.asarray(rgb) @ np.linalg.inv(biophys._XYZ2RGB).T
     wn = np.array([0.95047, 1.0, 1.08883])
@@ -149,24 +161,90 @@ class TestParams(unittest.TestCase):
         self.assertLess(dark["SSS Scale"], 0.7 * old["SSS Scale"])
 
     def test_fuzz_rules(self):
-        """うぶ毛: 太さ 0.02 mm、長さ 1 mm ほど。濃い肌は少なく短く、毛の色が濃い。高齢は長い。"""
+        """うぶ毛: 太さ 0.015 mm、長さ 1 mm ほど、1 cm2 に 90 本。濃い肌は少なく短く、毛の色がずっと濃い。高齢は長い。"""
         def spec(**m):
             return params.fuzz_spec(m, params.derive(**m))
         light, dark, old = spec(age=25, tone=0.15), spec(age=25, tone=0.8), spec(age=75, tone=0.15)
         self.assertLess(dark["density"], 0.7 * light["density"])
         self.assertLess(dark["length"], light["length"])
-        self.assertGreater(dark["melanin"], light["melanin"] + 0.2)
+        self.assertGreater(dark["melanin"], light["melanin"] + 0.35)     # 暗い肌の上の明るい毛は、ほこりに見える
+        self.assertLess(dark["melanin"], 0.82)                           # これより濃いと、ほぼ見えない
         self.assertGreater(old["length"], 1.1 * light["length"])
         for s in (light, dark, old):
             self.assertTrue(5e-6 < s["radius"] < 15e-6, s)
             self.assertTrue(0.5e-3 < s["length"] < 1.5e-3, s)
-            self.assertTrue(20.0 < s["density"] < 80.0, s)
+            self.assertTrue(30.0 < s["density"] < 110.0, s)
         self.assertNotEqual(spec(age=25, seed=3.0)["seed"], light["seed"])
+
+    def test_fuzz_flow_and_direction(self):
+        """うぶ毛の向き: 真ん中は真下、左右は外へ、顔の横は後ろへ、額は外へ。毛は流れに沿い、先が細い。
+        1 本ごとに 28 度ばらつかせた短い毛は、糸くず・ひっかき傷に見えた。"""
+        fuzz = load_fuzz()
+        P = np.array([[0.0, -0.1, 1.5], [0.03, -0.09, 1.5], [-0.03, -0.09, 1.5], [0.065, -0.03, 1.5], [0.0, -0.1, 1.62]])
+        f = fuzz.flow(P, 0.0, 0.07, 1.34, 1.66)
+        f /= np.linalg.norm(f, axis=1, keepdims=True)
+        self.assertAlmostEqual(float(f[0, 0]), 0.0, places=6)
+        self.assertLess(float(f[0, 2]), -0.95)
+        self.assertGreater(float(f[1, 0]), 0.25)
+        self.assertAlmostEqual(float(f[1, 0]), -float(f[2, 0]), places=6)
+        self.assertGreater(float(f[3, 1]), float(f[1, 1]) + 0.2)
+        self.assertGreater(float(f[4, 2]), float(f[0, 2]))
+        # 前を向いた 2 cm 四方の平らな面(4 x 4 の升目)
+        g = np.linspace(0.0, 0.02, 5)
+        co = np.array([[x, 0.0, 1.5 + z] for z in g for x in g])
+        quads = [(r * 5 + c, r * 5 + c + 1, (r + 1) * 5 + c + 1, (r + 1) * 5 + c) for r in range(4) for c in range(4)]
+        tri = np.array([t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))])
+        sp = params.fuzz_spec({"age": 30, "tone": 0.3}, params.derive(age=30, tone=0.3))
+        pts, rad, pick, bary = fuzz.strands(co, tri, np.ones(len(co)), sp)
+        self.assertEqual(pts.shape[1:], (fuzz.POINTS, 3))
+        self.assertAlmostEqual(len(pts) / (sp["density"] * 4.0), 1.0, delta=0.02)      # 4 cm2
+        d = pts[:, -1] - pts[:, 0]
+        want = fuzz.flow(pts[:, 0].astype(np.float64), 0.01, 0.01, 1.5, 1.52)      # 毛根の所の流れ(面の中の成分)
+        ang = np.degrees(np.arctan2(d[:, 0], -d[:, 2]) - np.arctan2(want[:, 0], -want[:, 2]))
+        ang = (ang + 180.0) % 360.0 - 180.0
+        self.assertLess(float(np.abs(np.mean(ang))), 8.0)           # 流れに沿う
+        self.assertTrue(8.0 < float(np.std(ang)) < 30.0, float(np.std(ang)))      # うねり、1 本ごとのずれ(12 度)、毛の曲がり
+        self.assertTrue(np.all(rad[:, 0] > rad[:, -1]))             # 先が細い
+        lift = pts[:, -1, 1] - pts[:, 0, 1]                         # 面(法線は −y)からの毛先の高さ
+        self.assertLess(float(np.median(lift)), -0.05e-3)           # 毛先は面から起きている
+        self.assertGreater(float(np.median(lift)), -0.6e-3)         # 寝ている(長さの半分より低い)
 
     def test_zone_attr_names(self):
         self.assertEqual(params.ZONE_ATTR["Zone Under Eye"], "skc_under_eye")
         self.assertEqual(params.ZONE_ATTR["Zone Lip Upper"], "skc_lip_upper")
-        self.assertEqual(len(params.ZONES), 10)
+        self.assertEqual(params.ZONE_ATTR["Zone Beard"], "skc_beard")
+        self.assertEqual(len(params.ZONES), 11)
+
+    def test_beard_rules(self):
+        """ひげの剃り跡: 男性の 10 代後半から出る。女性と子どもには出ない。白い毛は年齢で増え、濃い肌は 5 年遅い。"""
+        man, woman, boy = params.derive(age=30, sex=1.0), params.derive(age=30, sex=0.0), params.derive(age=10, sex=1.0)
+        self.assertGreater(man["Beard"], 0.8)
+        self.assertEqual(woman["Beard"], 0.0)
+        self.assertEqual(boy["Beard"], 0.0)
+        self.assertLess(params.derive(age=30, sex=1.0, smooth=1.0)["Beard"], 0.5 * man["Beard"])
+        self.assertEqual(man["Beard Gray"], 0.0)
+        gray = [params.derive(age=a, sex=1.0, tone=0.2)["Beard Gray"] for a in (40, 50, 60, 75, 90)]
+        self.assertTrue(all(a < b for a, b in zip(gray, gray[1:])), gray)
+        self.assertTrue(0.3 < gray[2] < 0.5 and 0.65 < gray[3] < 0.8, gray)
+        self.assertLess(params.derive(age=70, sex=1.0, tone=0.8)["Beard Gray"],
+                        params.derive(age=70, sex=1.0, tone=0.2)["Beard Gray"])
+
+    def test_color_layer_rules(self):
+        """色の層: 20 代は頬・鼻の赤みと吹き出物の跡が出る。しみは 60 代から多い(45 歳は、材質の数の倍率 1.47 を
+        掛けて前の版と同じ数)。"""
+        young, adult = params.derive(age=22, tone=0.22), params.derive(age=38, tone=0.22)
+        self.assertGreater(young["Under Eye"], 0.25)              # 目の下の青みは、若い肌にも薄く出る
+        self.assertGreater(params.derive(age=70, tone=0.22)["Under Eye"], young["Under Eye"] + 0.25)
+        self.assertLess(params.derive(age=22, tone=0.8)["Under Eye"], 0.5 * young["Under Eye"])
+        self.assertGreater(young["Flush"], 0.54)
+        self.assertGreater(young["Flush"], adult["Flush"] + 0.08)
+        self.assertGreater(young["Redness Spots"], adult["Redness Spots"] + 0.1)
+        self.assertLess(young["Redness Spots"], 0.3)
+        m45 = params.derive(age=45, tone=0.12, sun=0.4)
+        self.assertAlmostEqual(m45["Age Spots"] * 1.1 / 0.75, 0.26 * 0.81, delta=0.01)
+        self.assertGreater(params.derive(age=60, tone=0.36, sun=0.4)["Age Spots"], 0.45)
+        self.assertGreater(params.derive(age=75, tone=0.14, sun=0.5)["Age Spots"], 0.9)
+        self.assertGreater(params.derive(age=70, tone=0.78, sun=0.3)["Age Spots"], 0.3)
 
     def test_packs_cover_all_attributes(self):
         """材質が読む属性の詰め方: 場所の重みとしわの属性を、もれなく、3 つずつ。EEVEE の上限(14 個)に収まる。"""
