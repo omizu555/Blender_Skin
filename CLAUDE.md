@@ -18,7 +18,7 @@
 - Windows 11、GPU は RTX 5070 Ti（VRAM 16 GB）。
 - Blender 5.2.2: `"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup -P <script> -- <args>`
 - Blender の外のテストは、Blender 同梱の Python（`5.2\python\bin\python.exe`）で動かす。道具の親の側（`verify.py` など）は PATH の `python`（PIL がある）。
-- 依頼者の Blender は、Script Directories に `E:\temp\BlenderAnime\Blender_Skin\blender` を登録し、Skin C を有効にしてある。face_c など TOOL_C の拡張機能は、`E:\temp\BlenderAnime\TOOL_C\blender` から読む。
+- 依頼者の Blender は、Script Directories に `E:\temp\BlenderAnime\Blender_Skin\blender` を登録し、Skin C を有効にしてある。顔の拡張機能 face_c は、`E:\temp\BlenderAnime\Cleate_Human\blender` から読む（2026-11-25 に TOOL_C から替えた）。
 
 ## テスト（変更のたびに通す）
 
