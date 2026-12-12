@@ -45,6 +45,16 @@ def _on_fuzz(self, context):
     api.set_hair(obj, self.fuzz)
 
 
+def _on_closeup(self, context):
+    """接写の細部の入り切り。肌が付いていれば、その場で入れるか切る。"""
+    if _lock[0]:
+        return
+    obj = self.id_data
+    if obj is None or obj.type != "MESH" or api.skin_material(obj) is None:
+        return
+    api.set_closeup(obj, self.closeup)
+
+
 def sync(obj):
     """画面のつまみ(obj.skin_c)を、付いている肌の値に合わせる。値を変えたら True。
 
@@ -73,6 +83,9 @@ def sync(obj):
                 changed = True
         if s.fuzz != bool(hair):
             s.fuzz = bool(hair)
+            changed = True
+        if s.closeup != bool(st.get("closeup")):
+            s.closeup = bool(st.get("closeup"))
             changed = True
         if changed and s.preset != "NONE":
             s.preset = "NONE"                               # 画面の外で値が変わった。前に選んだプリセットの名前を残さない
@@ -140,6 +153,11 @@ class SkinCSettings(bpy.types.PropertyGroup):
                        description="顔の細く短い毛を、毛のカーブの物体として生やす(MakeHuman / MPFB の素体は自動。"
                                    "ほかの体は、頂点の属性 skc_fuzz に生える密度を書く)。輪郭の光り方が自然になる。"
                                    "Cycles(「レンダー」表示と仕上げの絵)にだけ出る")
+    closeup: BoolProperty(name="接写の細部", default=False, update=_on_closeup,
+                          description="肌に寄った絵のための作り。毛穴・きめ・しわ・唇の筋を、法線だけでなく本物の形の"
+                                      "変位で作り、きめと唇の筋の模様も接写に耐える作りに替える。唇の縁を今の形に"
+                                      "合わせる。体の細分化を、描く画素に合わせて割る設定にする。Cycles 向けで、"
+                                      "描く時間とメモリが増える。顔全体の絵では、切との差はほとんど無い")
     show_detail: BoolProperty(name="細かい設定", default=False)
 
 
@@ -162,7 +180,7 @@ class SKINC_OT_apply(bpy.types.Operator):
         obj = _target(context)
         slot = obj.active_material_index if obj.data.materials else 0
         sync(obj)                                             # 付け直すとき、画面が肌の値と食い違っていたら、肌の値を取る
-        api.apply(obj, slots=[slot], hair=obj.skin_c.fuzz, **_master_of(obj.skin_c))
+        api.apply(obj, slots=[slot], hair=obj.skin_c.fuzz, closeup=obj.skin_c.closeup, **_master_of(obj.skin_c))
         n = len(zones.ensure(obj))
         self.report({"INFO"}, f"肌を付けました(場所の重み {n} 個{'' if n else '。この形は自動で作れません'})")
         return {"FINISHED"}
@@ -197,8 +215,9 @@ class SKINC_OT_zones(bpy.types.Operator):
 
     def execute(self, context):
         obj = _target(context)
-        n = len(zones.ensure(obj, force=True))
-        if api.skin_material(obj) is not None:
+        mat = api.skin_material(obj)
+        n = len(zones.ensure(obj, force=True, lip_fit=bool(mat is not None and api.get_state(mat).get("closeup"))))
+        if mat is not None:
             pack.ensure(obj)                                  # 属性を詰めるモディファイアが消されていたら、足し直す
         self.report({"INFO"}, f"場所の重み {n} 個")
         return {"FINISHED"}
@@ -247,6 +266,7 @@ class SKINC_PT_main(bpy.types.Panel):
             col.prop(s, k)
         lay.prop(s, "seed")
         lay.prop(s, "fuzz")
+        lay.prop(s, "closeup")
         row = lay.row()
         row.scale_y = 1.4
         row.operator("skin_c.apply", text="肌を付け直す" if mat else "肌を付ける", icon="MATERIAL")

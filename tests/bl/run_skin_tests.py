@@ -493,6 +493,79 @@ class TestApply(unittest.TestCase):
             bare = render_mean(self.ob, engine=e)
             self.assertLess(float(np.abs(shown[e] - bare).max() / bare.max()), 0.005, e)    # 毛なしと同じ絵
 
+    def test_closeup_toggle(self):
+        """接写の細部(api.set_closeup、api.apply(closeup=True))。入: 別の節点グループ、変位の節点、画素に合わせた
+        細分化。切: 元の作りに戻る。手で直した入力と、上の段のつまみは保つ。"""
+        mat = api.apply(self.ob, age=30, tone=0.3, hair=False)
+        gn = api.group_node(mat)
+        self.assertEqual(gn.node_tree.name, nodes.GROUP)
+        self.assertEqual(mat.displacement_method, "BUMP")
+        self.assertIsNone(mat.node_tree.nodes.get(api.DISP))
+        self.assertFalse(api.get_state(mat).get("closeup"))
+        gn.inputs["Pores"].default_value = 2.2                    # 人が画面で直した入力
+        melanin = gn.inputs["Melanin"].default_value
+
+        api.set_closeup(self.ob, True)
+        gn = api.group_node(mat)
+        self.assertEqual(gn.node_tree.name, nodes.GROUP_CLOSEUP)
+        self.assertEqual(gn.node_tree.get("skin_c_version"), nodes.VERSION)
+        self.assertTrue(gn.inputs["Position"].is_linked)
+        self.assertAlmostEqual(gn.inputs["Pores"].default_value, 2.2, places=5)
+        self.assertAlmostEqual(gn.inputs["Melanin"].default_value, melanin, places=5)
+        d = mat.node_tree.nodes.get(api.DISP)
+        self.assertIsNotNone(d)
+        self.assertTrue(d.inputs["Height"].is_linked)
+        out = next(n for n in mat.node_tree.nodes if n.bl_idname == "ShaderNodeOutputMaterial")
+        self.assertTrue(out.inputs["Displacement"].is_linked)
+        self.assertAlmostEqual(d.inputs["Scale"].default_value, 0.001 * nodes.CLOSEUP_GAIN, places=7)
+        self.assertEqual(mat.displacement_method, "DISPLACEMENT")
+        self.assertTrue(api.get_state(mat)["closeup"])
+        sub = self.ob.modifiers[-1]                               # 細分化の無い体には、形を丸めない細分化を足す
+        self.assertEqual((sub.type, sub.name, sub.subdivision_type), ("SUBSURF", api.SUBDIV, "SIMPLE"))
+        self.assertTrue(sub.use_adaptive_subdivision)
+        # 入の節点グループは、中の法線の凹凸を止める(形と二重にしない)。切の節点グループは、そのまま
+        bumps = lambda name: [n.inputs["Strength"].default_value for n in bpy.data.node_groups[name].nodes
+                              if n.bl_idname == "ShaderNodeBump"]
+        self.assertTrue(bumps(nodes.GROUP_CLOSEUP) and all(v == 0.0 for v in bumps(nodes.GROUP_CLOSEUP)))
+        self.assertTrue(all(v == 1.0 for v in bumps(nodes.GROUP)))
+
+        api.update(self.ob, age=50)                               # つまみを動かしても、付け直しても、入のまま
+        api.apply(self.ob, age=30, tone=0.3, hair=False)
+        self.assertEqual(api.group_node(mat).node_tree.name, nodes.GROUP_CLOSEUP)
+        self.assertTrue(api.get_state(mat)["closeup"])
+        self.assertEqual(len([m for m in self.ob.modifiers if m.type == "SUBSURF"]), 1)
+        self.assertAlmostEqual(api.group_node(mat).inputs["Pores"].default_value, 2.2, places=5)
+        self.assertGreater(float(render_mean(self.ob).max()), 0.01)          # Cycles で描ける
+
+        api.set_closeup(self.ob, False)
+        self.assertEqual(api.group_node(mat).node_tree.name, nodes.GROUP)
+        self.assertIsNone(mat.node_tree.nodes.get(api.DISP))
+        self.assertEqual(mat.displacement_method, "BUMP")
+        self.assertFalse(api.get_state(mat).get("closeup"))
+        self.assertEqual([m for m in self.ob.modifiers if m.type == "SUBSURF"], [])
+        self.assertNotIn(api.CLOSE, self.ob)
+        self.assertAlmostEqual(api.group_node(mat).inputs["Pores"].default_value, 2.2, places=5)
+
+    def test_closeup_keeps_users_subdivision(self):
+        """体に細分化があれば、それを使う。入で最後へ移し、切と肌を外したときに、元の並びと設定へ戻す。"""
+        sub = self.ob.modifiers.new("Subdivision", "SUBSURF")
+        sub.levels = 1
+        self.ob.modifiers.new("Tri", "TRIANGULATE")
+        api.apply(self.ob, age=30, tone=0.3, hair=False, closeup=True)
+        self.assertEqual(self.ob.modifiers[-1].name, "Subdivision")
+        self.assertTrue(sub.use_adaptive_subdivision)
+        self.assertIsNone(self.ob.modifiers.get(api.SUBDIV))
+        order = lambda: [m.name for m in self.ob.modifiers if m.name in ("Subdivision", "Tri")]
+        api.set_closeup(self.ob, False)
+        self.assertEqual(order(), ["Subdivision", "Tri"])
+        self.assertFalse(self.ob.modifiers["Subdivision"].use_adaptive_subdivision)
+        api.set_closeup(self.ob, True)
+        self.assertEqual(order(), ["Tri", "Subdivision"])
+        api.remove(self.ob)
+        self.assertEqual(order(), ["Subdivision", "Tri"])
+        self.assertFalse(self.ob.modifiers["Subdivision"].use_adaptive_subdivision)
+        self.assertNotIn(api.CLOSE, self.ob)
+
     def test_preset_and_overrides(self):
         mat = api.apply(self.ob, preset="old_dark", overrides={"Freckles": 0.9})
         gn = api.group_node(mat)
@@ -533,6 +606,35 @@ class TestApply(unittest.TestCase):
         self.assertEqual(zones.ensure(self.ob), {})             # 球には自動で作らない
         self.ob.vertex_groups.new(name="skc_cheek").add([0, 1, 2], 0.7, "REPLACE")
         self.assertEqual(zones.ensure(self.ob), {"skc_cheek": -1})
+
+    def test_hm08_lip_fit(self):
+        """接写の細部は、唇の縁を今の形に合わせる(縁が内へ寄るだけで、外へは出ない)。切れば、元の重みに戻る。"""
+        blend = ROOT / "tmp" / "skin_c" / "bench" / "s3" / "scene.blend"
+        if not blend.exists():
+            self.skipTest("確かめ用の頭(tmp/skin_c/bench)が無い")
+        bpy.ops.wm.open_mainfile(filepath=str(blend))
+        body = bpy.data.objects["FaceCHuman"]
+
+        def weights():
+            gi = body.vertex_groups["skc_lips"].index
+            w = np.zeros(len(body.data.vertices), np.float32)
+            for v in body.data.vertices:
+                for g in v.groups:
+                    if g.group == gi:
+                        w[v.index] = g.weight
+            return w
+
+        api.apply(body, age=45, tone=0.12, hair=False)
+        w0 = weights()
+        api.set_closeup(body, True)
+        w1 = weights()
+        self.assertTrue(np.all(w0[w1 > 0.05] > 0.05))            # 唇の範囲は、頂点グループの縁の外へ広がらない
+        self.assertLessEqual(int((w1 >= 0.499).sum()), int((w0 >= 0.499).sum()))   # 縁は内へ寄るか、そのまま
+        self.assertGreater(int((w1 > 0.5).sum()), 150)           # 唇は残る
+        self.assertGreater(float(w1.max()), 0.9)
+        self.assertEqual(body.modifiers[-1].type, "SUBSURF")
+        api.set_closeup(body, False)
+        self.assertLess(float(np.abs(weights() - w0).max()), 1e-5)
 
     def test_hm08_zones(self):
         blend = ROOT / "tmp" / "skin_c" / "bench" / "s3" / "scene.blend"

@@ -20,6 +20,26 @@ LUT = "SkinC LUT"
 LUT_THIN = "SkinC LUT Thin"
 LUT_N = 64
 
+# ---- 接写の細部(入り切り。api.apply(closeup=True))----
+# 切のとき(既定)は、高さを Bump の法線にする。顔全体から胸像までの距離では、これで足りる。
+# 入のときは、別の節点グループ GROUP_CLOSEUP を使い、高さを本物の形の変位に回す(api が Displacement 節点と、描く画素に
+# 合わせた細分化を足す)。法線だけの凹凸は、接写で「面に描いた模様」に見えるため。きめと唇の筋の模様も、接写に耐える
+# 作りに替える(値は、依頼者のモデルの接写を、依頼者と見比べて決めた。2026-12-11〜12)
+GROUP_CLOSEUP = "SkinC Closeup"
+CLOSEUP_GAIN = 1.2            # 高さ(mm)を形の変位にするときの倍率
+# きめ: 元の模様(同じ大きさ・同じ高さの升目)を変位で立てると、網目のタイツをかぶったように見えた。升目を不ぞろいの
+# 多角形にし、皮丘ごとに高さを変え、溝の深さを場所ごとに変える
+CLOSEUP_MICRO = {"warp_len": 5.0, "warp": 1.6, "stretch": 0.55, "stretch2": 0.7, "cell": 0.55, "cell2": 1.5, "rand": 1.0,
+                 "groove": 0.2, "lm0": 0.25, "lm1": 0.6, "line_w": 0.07, "amp_len": 5.0, "amp_var": 1.6,
+                 "cell_var": 0.02, "plateau": 0.025, "cell_off": 0.004, "line": 0.035, "hill": 0.04, "grain": 0.006}
+# 唇: 実際の唇の筋は、幅 0.1 mm ほどの細い割れ目で、枝分かれして横の筋とつながり、細長い升目(縦横 1:3 ほど)の網に
+# なる。口の合わせ目に直角に走り、波打たない。面は細かくざらつき、照りは小さな点に砕ける。太く丸い畝が波打つ作りは
+# 「しわに違和感」、鋭く強い照りは「リップグロスを塗ったよう」と言われた(依頼者)。何も塗っていない唇に合わせる
+CLOSEUP_LIP = {"blur": 0.08, "rim": 0.45, "rim_d": 0.4, "warp_len": 3.0, "warp": 0.5, "uv": 12.0, "fan": 0.3,
+               "w1": 0.45, "zs": 0.17, "g1": 0.2, "w2": 1.5, "zs2": 0.06, "g2": 0.10, "vary": 0.9,
+               "d1": 0.03, "d2": 0.06, "mg": 0.012, "mg_len": 0.15, "upk": 0.3, "streak": 0.10, "gcol": 0.12,
+               "blood": 0.12, "thin": 0.4, "rough": 0.0, "gloss": 0.6, "crough": 0.30}
+
 _SOCK = {"F": "NodeSocketFloat", "Z": "NodeSocketFloat", "C": "NodeSocketColor", "V": "NodeSocketVector",
          "P": "NodeSocketVector", "A": "NodeSocketFloat"}
 
@@ -333,8 +353,10 @@ def _restore_users(snap, tree):
 
 
 # ---- 本体 ---------------------------------------------------------------------
-def build_group(name=GROUP):
-    """節点グループを作って返す(同じ名前があれば作り直す)。"""
+def build_group(name=None, closeup=False):
+    """節点グループを作って返す(同じ名前があれば作り直す)。closeup が真なら、接写の細部の作り(GROUP_CLOSEUP)。"""
+    if name is None:
+        name = GROUP_CLOSEUP if closeup else GROUP
     old = bpy.data.node_groups.get(name)
     g = bpy.data.node_groups.new(name, "ShaderNodeTree")
     g["skin_c_version"] = VERSION
@@ -363,22 +385,41 @@ def build_group(name=GROUP):
     # 縁は口紅の輪郭に見える)。境のぼけの幅は、若い唇で狭く(0.025)、縦じわの多い高齢の唇で広い(0.08)。
     # 色は縁で 7 割、3.5 mm ほど奥で全部出る(lip_amt)。縁まで同じ濃さの唇は口紅に見え(確かめ役 r2_2)、縁で半分・
     # 5 mm かけて濃くすると「輪郭がぼけ」と言われた(確かめ役 r2_4)
+    LX = dict(CLOSEUP_LIP) if closeup else {}                 # 接写の細部の唇の値(空なら元の作り)
     ln = G.centered(G.noise(G.vmath("MULTIPLY", P, (1.0, 1.0, 0.12)), 1 / 0.7, 2.0, 0.5))   # 上下に長い雑音(唇の縦の筋)
     lstreak = G.centered(G.noise(G.vmath("MULTIPLY", G.offset(P, (71.0, 3.0, 0.0)), (1.0, 1.0, 0.15)), 1 / 1.6, 2.0, 0.55))
     lgrain = G.centered(G.noise(G.offset(P, (15.0, 3.0, 44.0)), 1 / 0.7, 2.0, 0.5))
     ljit = G.mul(G.add(G.mul(lstreak, 0.5), G.mul(lgrain, 0.5)), G.madd(G.inp("Lip Lines"), 0.06, 0.02))
     # 境のぼけは、若い唇でも 0.4 mm ほど(重みで ±0.04)。±0.012(0.1 mm)では、どの確かめ役にも「唇の縁が線で分かれる」
     # 「肌との境がくっきり」と言われた(r2_6〜r3_5)
-    lblur = G.mx(G.madd(G.inp("Lip Lines"), 0.05, -0.02), 0.04)
+    lblur = G.mx(G.madd(G.inp("Lip Lines"), 0.05, -0.02), LX.get("blur", 0.04))
     # 色の出る境は、縁(0.5)のすぐ外(0.455)。0.39 では、唇の色が縁の外へ 1 mm ほど出て、肌の中で散って「輪郭の外に
     # 薄いピンクのにじみ」になった(確かめ役 r2_5)
     lips = G.smooth(G.add(lipw, ljit), G.sub(0.455, lblur), G.add(0.455, lblur))
     lip_d = G.clamp01(G.madd(lipw, 2.0, -1.0))                    # 縁からの奥行き 0〜1
-    lip_amt = G.mul(lips, G.madd(G.smooth(lip_d, 0.0, 0.35), 0.4, 0.6))      # 唇の色の出かた(縁 0.6 → 奥 1)
+    _rim = LX.get("rim", 0.6)
+    lip_amt = G.mul(lips, G.madd(G.smooth(lip_d, 0.0, LX.get("rim_d", 0.35)), 1.0 - _rim, _rim))   # 唇の色の出かた(縁 0.6 → 奥 1)
     # 縦じわ: 細かい筋(ln の谷)と、まばらで深い筋(1.6 mm の帯の谷)。深さは 2.5 mm の雑音で強弱をつける
     lip_lines = G.smooth(G.math("ABSOLUTE", ln), 0.3, 0.0)
     lip_deep = G.smooth(G.math("ABSOLUTE", lstreak), 0.16, 0.0)
     lip_vary = G.madd(G.noise(G.offset(P, (55.0, 23.0, 91.0)), 1 / 2.5, 2.0, 0.5), 1.4, 0.3)       # 0.3〜1.7
+    if LX:
+        # 細い割れ目の網(細長い升目の縁が溝)。細かい升目と、まばらで深い溝
+        wvl = G.noise(G.offset(P, (5.0, 9.0, 2.0)), 1 / LX.get("warp_len", 4.0), 2.0, 0.5, out="Color")
+        pl = G.vmath("ADD", P, G.vmath("SCALE", G.vmath("SUBTRACT", wvl, (0.5, 0.5, 0.5)), scale=LX.get("warp", 1.5)))
+        if LX.get("uv"):
+            # 唇の面に沿った座標: 横は x(合わせ目へ向かって扇の形に寄せる)、縦は縁からの奥行き。筋が、面の傾きに
+            # 関わらず合わせ目に直角に走る(高さの方向に伸ばすと、面が上を向いた上唇で升目が角ばった多角形に崩れた)。
+            # 奥行きの縮尺は、唇の厚みで変わる(厚い唇では升目が縦に長くなる)
+            pl = G.comb(G.mul(G.sep(pl)[0], G.madd(lip_d, LX.get("fan", 0.0), 1.0)), 0.0, G.mul(lip_d, LX["uv"]))
+        v1 = G.voronoi(G.vmath("MULTIPLY", pl, (1.0, 0.5, LX.get("zs", 0.07))), 1 / LX.get("w1", 0.8),
+                       feature="DISTANCE_TO_EDGE", rand=1.0)
+        v2 = G.voronoi(G.vmath("MULTIPLY", G.offset(pl, (71.0, 3.0, 0.0)), (1.0, 0.5, LX.get("zs2", 0.05))),
+                       1 / LX.get("w2", 2.4), feature="DISTANCE_TO_EDGE", rand=1.0)
+        lip_lines = G.smooth(v1.outputs["Distance"], LX.get("g1", 0.30), 0.0)
+        lip_deep = G.smooth(v2.outputs["Distance"], LX.get("g2", 0.16), 0.0)
+        lip_vary = G.madd(G.noise(G.offset(P, (55.0, 23.0, 91.0)), 1 / 2.5, 2.0, 0.5), LX.get("vary", 0.9), 1.0 - 0.5 * LX.get("vary", 0.9))
+        lip_mg = G.centered(G.noise(G.offset(P, (3.0, 8.0, 1.0)), 1 / LX["mg_len"], 2.0, 0.5))    # 唇の面の細かいざらつき
     lip_cr = G.mul(G.add(G.mul(lip_lines, 0.5), lip_deep), lip_vary)          # 筋の量(色と照りに使う)
     not_lips = G.inv(lips)
 
@@ -707,7 +748,7 @@ def build_group(name=GROUP):
     lip_dark = darkf                                              # 濃い肌の唇(縁が肌より濃い茶、奥だけ赤い)
     mel = G.mix(G.mul(lips, G.smooth(lip_d, 0.0, 0.45)), mel, G.mul(mel, G.sub(lm, G.mul(lip_dark, lip_d, 0.12))))
     # 上唇は下唇より色が濃い(濃い肌で差が大きい。「濃い肌は上唇を暗く、下唇の中央だけ桃色に」確かめ役 r2_3、r2_4)
-    mel = G.add(mel, G.mul(lips, lip_up, G.madd(lip_dark, 0.045, 0.015)))
+    mel = G.add(mel, G.mul(lips, lip_up, G.madd(lip_dark, 0.045, 0.015 * LX.get("upk", 1.0))))
     mel = G.mix(nail, mel, G.mul(mel, 0.4))
 
     # 血: まだら、場所の赤み、赤い点
@@ -782,8 +823,10 @@ def build_group(name=GROUP):
     lipc = G.inp("Lip Color")
     lpatch = G.centered(G.noise(G.offset(P, (27.0, 61.0, 8.0)), 1 / 3.0, 2.0, 0.5))
     # 縦の帯と 3 mm の斑のむらを強める(「唇が均一なマットのピンク」「色むらを入れる」確かめ役 r3_2〜r3_5)
-    lip_blood = G.add(0.55, G.mul(lipc, G.madd(G.smooth(lip_d, 0.0, 0.8), 0.36, 0.62), 0.45), G.mul(lstreak, 0.10),
-                      G.mul(lpatch, 0.13), G.mul(lip_cr, 0.04))
+    lip_blood = G.add(0.55, G.mul(lipc, G.madd(G.smooth(lip_d, 0.0, 0.8), 0.36, 0.62), 0.45), G.mul(lstreak, LX.get("streak", 0.10)),
+                      G.mul(lpatch, 0.13), G.mul(lip_cr, LX.get("gcol", 0.04)))
+    if LX:
+        lip_blood = G.add(lip_blood, G.mul(G.smooth(lip_d, 0.2, 0.9), LX["blood"]))      # 合わせ目の側は血色が濃い
     blood = G.mix(lip_amt, blood, lip_blood)
     blood = G.mix(G.mul(nail, 0.7), blood, 0.55)
     lk = G.clamp01(G.sub(1.15, lm))
@@ -792,6 +835,8 @@ def build_group(name=GROUP):
     lip_thin = G.mul(lip_amt, lipc, G.add(G.mul(lk, 0.6), G.mul(G.add(G.mul(lk, 0.5),
                                                                      G.mul(lip_dark, 0.75, G.madd(lip_up, -0.8, 1.0))),
                                                                lip_d, lip_d)))
+    if LX:
+        lip_thin = G.mul(lip_thin, 1.0 + LX["thin"])
     thin = G.clamp01(G.add(lip_thin, G.mul(ear, G.madd(darkf, -0.16, 0.16)), G.mul(nail, 0.6)))
 
     # 色の表を引く
@@ -854,7 +899,7 @@ def build_group(name=GROUP):
     # 合わせ目の側(奥)は濃い(血の多い粘膜が近い。縁から奥まで同じ色だと、口紅を塗ったように見える)
     col = G.mixc(G.mul(lips, G.smooth(lip_d, 0.55, 1.0), G.madd(lip_dark, -0.3, 0.55)), col, (0.86, 0.79, 0.80, 1.0),
                  blend="MULTIPLY")
-    col = G.mixc(G.mul(lips, lip_up, G.madd(lip_dark, 0.5, 0.5)), col, (0.92, 0.89, 0.91, 1.0), blend="MULTIPLY")
+    col = G.mixc(G.mul(lips, lip_up, G.madd(lip_dark, 0.5, 0.5 * LX.get("upk", 1.0))), col, (0.92, 0.89, 0.91, 1.0), blend="MULTIPLY")
     # 黄みと彩度(唇には掛けない。濃い肌の黄みと彩度の増しが唇に掛かると、肌より明るい橙の唇になった。確かめ役 r2_2)。
     # 唇の彩度は、明るい肌で少し落とす(0.90。高いと口紅の珊瑚色に見えた)。濃い肌は 1.02
     w = G.mul(G.inp("Warmth"), not_lips)
@@ -896,11 +941,25 @@ def build_group(name=GROUP):
     micro_zone = G.clamp01(G.sub(1.0, G.add(lips, nail, G.mul(eye, 0.3))))
     # 高齢の肌は、たるみできめが縦に流れる(皮丘が縦長になる。ちりめんじわの量で 1.5 倍まで)
     p_rot = G.rotate(G.vmath("MULTIPLY", P, G.comb(1.0, 1.0, G.madd(crepe_amt, -0.33, 1.0))), (0.5, 0.9, 0.3))
-    c1 = G.voronoi(p_rot, 1 / 0.42, feature="DISTANCE_TO_EDGE", rand=0.6)
-    c2 = G.voronoi(G.offset(p_rot, (31.0, 7.0, 19.0)), 1 / 1.3, feature="DISTANCE_TO_EDGE", rand=0.75)
-    plateau = G.smooth(c1.outputs["Distance"], 0.0, 0.26)
-    line_mask = G.smooth(G.noise(G.offset(P, (23.0, 45.0, 67.0)), 1 / 3.5, 2.0, 0.5), 0.35, 0.65)
-    lines = G.mul(G.smooth(c2.outputs["Distance"], 0.09, 0.0), line_mask)
+    X = dict(CLOSEUP_MICRO) if closeup else {}                # 接写の細部のきめの値(空なら元の作り)
+    if X:
+        wv = G.noise(G.offset(P, (11.0, 3.0, 7.0)), 1 / X.get("warp_len", 5.0), 2.0, 0.5, out="Color")
+        pw = G.vmath("ADD", p_rot, G.vmath("SCALE", G.vmath("SUBTRACT", wv, (0.5, 0.5, 0.5)), scale=X.get("warp", 1.6)))
+        pst = G.vmath("MULTIPLY", pw, G.comb(1.0, 1.0, X.get("stretch", 0.55)))
+        c1 = G.voronoi(pst, 1 / X.get("cell", 0.55), feature="DISTANCE_TO_EDGE", rand=X.get("rand", 1.0))
+        c1c = G.voronoi(pst, 1 / X.get("cell", 0.55), feature="F1", rand=X.get("rand", 1.0))
+        cellr = G.sep(c1c.outputs["Color"])[0]
+        c2 = G.voronoi(G.offset(G.vmath("MULTIPLY", pw, G.comb(1.0, 1.0, X.get("stretch2", 0.7))), (31.0, 7.0, 19.0)),
+                       1 / X.get("cell2", 1.5), feature="DISTANCE_TO_EDGE", rand=1.0)
+        plateau = G.smooth(c1.outputs["Distance"], 0.0, X.get("groove", 0.12))
+        line_mask = G.smooth(G.noise(G.offset(P, (23.0, 45.0, 67.0)), 1 / 3.5, 2.0, 0.5), X.get("lm0", 0.25), X.get("lm1", 0.6))
+        lines = G.mul(G.smooth(c2.outputs["Distance"], X.get("line_w", 0.07), 0.0), line_mask)
+    else:
+        c1 = G.voronoi(p_rot, 1 / 0.42, feature="DISTANCE_TO_EDGE", rand=0.6)
+        c2 = G.voronoi(G.offset(p_rot, (31.0, 7.0, 19.0)), 1 / 1.3, feature="DISTANCE_TO_EDGE", rand=0.75)
+        plateau = G.smooth(c1.outputs["Distance"], 0.0, 0.26)
+        line_mask = G.smooth(G.noise(G.offset(P, (23.0, 45.0, 67.0)), 1 / 3.5, 2.0, 0.5), 0.35, 0.65)
+        lines = G.mul(G.smooth(c2.outputs["Distance"], 0.09, 0.0), line_mask)
     # 主な皮溝の線は浅く(深さ 0.06 → 0.03 mm)、若い肌はその 0.65 倍。0.06 mm の線の網は、頬の寄りでも顔全体の
     # 構図の照りの中でも、多角形の「革のひび割れ」「型押しの革」に見え、毎回いちばん上の指摘だった(確かめ役 r2_6〜
     # r3_6。「22 歳にも同じ強さなので老けて見える」)。試したこと(確かめ役には見せていない。tmp/skin_c/r3/try/vv_*.png):
@@ -929,14 +988,27 @@ def build_group(name=GROUP):
     # 皮丘の板と 0.9 mm のでこぼこは控えめに(皮脂の照りの中で、板の 1 枚ずつ・でこぼこの 1 つずつが白く光り、顔全体の
     # 構図で「粗く白く光る毛穴」、寄りの構図で「革しぼ」に見えた。確かめ役 r2_5)。高齢の肌は、升目の溝も弱める
     # (深さのそろった升目が頬全体に広がり、布目に見えた)
-    h_micro = G.mul(G.add(G.mul(plateau, G.madd(crepe_amt, -0.02, 0.045)), G.mul(lines, G.madd(crepe_amt, 0.0125, -0.03)),
-                          G.mul(hill, 0.04), G.mul(grain, 0.012)),
-                    micro_zone, patch, G.inp("Micro Relief"))
+    if X:
+        # 皮丘ごとに高さを変える(どの升目も同じ高さだと、編み目に見える)。溝の深さは 5 mm の雑音で場所ごとに変える
+        amp = G.madd(G.noise(G.offset(P, (41.0, 2.0, 77.0)), 1 / X.get("amp_len", 5.0), 2.0, 0.5), X.get("amp_var", 1.4),
+                     1.0 - 0.5 * X.get("amp_var", 1.4))
+        h_micro = G.mul(G.add(G.mul(plateau, G.madd(cellr, X.get("cell_var", 0.03), X.get("plateau", 0.03)), amp),
+                              G.mul(G.sub(cellr, 0.5), X.get("cell_off", 0.015)),
+                              G.mul(lines, -X.get("line", 0.05)),
+                              G.mul(hill, X.get("hill", 0.04)), G.mul(grain, X.get("grain", 0.006))),
+                        micro_zone, patch, G.inp("Micro Relief"))
+    else:
+        h_micro = G.mul(G.add(G.mul(plateau, G.madd(crepe_amt, -0.02, 0.045)), G.mul(lines, G.madd(crepe_amt, 0.0125, -0.03)),
+                              G.mul(hill, 0.04), G.mul(grain, 0.012)),
+                        micro_zone, patch, G.inp("Micro Relief"))
 
     # 唇の縦の筋(場所の節で作った lip_lines と lip_deep)
     # 筋は唇の縁では浅く(縁の筋が後ろからの光で白く光り、濃い肌の口角に白い線が出た。確かめ役 i06)
     lip_core = G.smooth(lip_d, 0.0, 0.4)                          # 縁より内(濡れた照りと縦の筋はここで強い)
-    h_lip = G.mul(G.add(G.mul(lip_lines, 0.045), G.mul(lip_deep, 0.065)), lip_vary, lips, G.madd(lip_core, 0.75, 0.25),
+    h_lip0 = G.add(G.mul(lip_lines, LX.get("d1", 0.045)), G.mul(lip_deep, LX.get("d2", 0.065)))
+    if LX:
+        h_lip0 = G.add(h_lip0, G.mul(lip_mg, LX["mg"]))
+    h_lip = G.mul(h_lip0, lip_vary, lips, G.madd(lip_core, 0.75, 0.25),
                   G.inp("Lip Lines"), -1.0)
 
     # 濃い肌の年齢のしみは、少し盛り上がった黒褐色の小さないぼ(頬骨とこめかみに多い)
@@ -977,7 +1049,7 @@ def build_group(name=GROUP):
     rough = G.add(G.inp("Roughness"), G.mul(G.inp("Rough Variation"), G.add(G.mul(rv, 0.10), G.mul(rv2, 0.06))),
                   G.mul(cav, 0.12))
     # 唇: 若い唇(Lip Color が大きい)はしっとり、年を取ると乾いて粗い(0.38〜0.44)
-    rough = G.mix(G.mul(lips, 0.8), rough, G.madd(lipc, -0.16, 0.50))
+    rough = G.mix(G.mul(lips, 0.8), rough, G.madd(lipc, -0.16, 0.50 - LX.get("rough", 0.0)))
     rough = G.mix(nail, rough, 0.2)
     # 皮脂は額・鼻・顎(T ゾーン)で多く、頬骨に少し、ほかは少ない。全面が同じだと「全面つや消し」か「全面てかり」に見えた
     tzone = G.add(G.mul(nose, 0.9), G.mul(forehead, 0.65), G.mul(chin, 0.45))
@@ -996,7 +1068,10 @@ def build_group(name=GROUP):
     coat = G.mul(G.inp("Oil"), oilz, G.madd(cav, -0.7, 1.0), G.mix(G.inp("Rough Variation"), 1.0, G.madd(ov, 1.4, 0.3)),
                  G.madd(darkf, -0.45, 1.0))
     # 唇の濡れた照りは、唇の赤み(若さ)とともに強く(0.08〜0.21)、奥(合わせ目の側)ほど強い
-    coat = G.mx(coat, G.mul(lips, G.madd(lip_core, 0.6, 0.4), G.madd(lipc, 0.50, -0.08), G.madd(lip_cr, -0.5, 1.0)))
+    lip_coat = G.mul(lips, G.madd(lip_core, 0.6, 0.4), G.madd(lipc, 0.50, -0.08), G.madd(lip_cr, -0.5, 1.0))
+    if LX:
+        lip_coat = G.mul(lip_coat, LX["gloss"])              # 素の唇は、鋭い照りを弱く(強いとリップグロスに見える)
+    coat = G.mx(coat, lip_coat)
     coat = G.clamp01(G.mx(coat, G.mul(nail, 0.8)))
     # 唇は色が濃く縦の筋が立つので、広い照りが筋ごとに白く散って、霜が降りたように色を薄める。広い照りを下げ、濡れた
     # 照りは皮脂の膜で出す(4 割まで下げて膜も弱めると「つや消しの粘土」と言われた。確かめ役 r2_1)
@@ -1050,7 +1125,9 @@ def build_group(name=GROUP):
     G.put(b.inputs["Specular Tint"], G.mixc(G.mul(darkf, 0.85), (1.0, 0.9995, 0.999, 1.0), (1.0, 0.70, 0.52, 1.0)))
     G.put(b.inputs["Roughness"], rough)
     G.put(b.inputs["Coat Weight"], coat)
-    G.put(b.inputs["Coat Roughness"], G.inp("Oil Roughness"))
+    # 接写の細部: 唇の鋭い照りをぼかす(皮脂の粗さのままでは、濡れた帯の照りになる)
+    G.put(b.inputs["Coat Roughness"], G.mix(G.mul(lips, lip_core), G.inp("Oil Roughness"), LX["crough"])
+          if LX else G.inp("Oil Roughness"))
     G.put(b.inputs["Coat IOR"], 1.45)
     G.put(b.inputs["Normal"], n_spec)
     G.put(b.inputs["Coat Normal"], n_coat)
@@ -1081,6 +1158,11 @@ def build_group(name=GROUP):
     G.put(out.inputs["Albedo"], albedo)
     G.put(out.inputs["Roughness"], rough)
     G.put(out.inputs["Normal"], n_detail)
+    if closeup:
+        # 高さは形の変位に回す(api.set_closeup)。中の法線の凹凸を残すと、形と二重になる
+        for n in g.nodes:
+            if n.bl_idname == "ShaderNodeBump":
+                n.inputs["Strength"].default_value = 0.0
     G.arrange()
 
     if old is not None and old != g:                          # 古い版を使っている材質を新しい版へ(値とつなぎは名前で)
@@ -1092,8 +1174,8 @@ def build_group(name=GROUP):
     return g
 
 
-def ensure_group():
-    g = bpy.data.node_groups.get(GROUP)
+def ensure_group(closeup=False):
+    g = bpy.data.node_groups.get(GROUP_CLOSEUP if closeup else GROUP)
     if g is None or g.get("skin_c_version") != VERSION:
-        g = build_group()
+        g = build_group(closeup=closeup)
     return g

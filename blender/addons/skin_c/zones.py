@@ -78,7 +78,61 @@ _LIP_DEPTH_MM = 12.0        # 口の中央で、縁から合わせ目までの�
 _LIP_HALF_WIDTH = 0.0285    # 口角までの幅の半分(m)。口角へ向けて奥行きの物差しを縮める
 
 
-def lip_depth(co, lips, edges):
+def shape_now(obj):
+    """今の形(形のキーを混ぜた後、モディファイアの前)の頂点の位置と法線。頂点の数が変わっていれば None。"""
+    n = len(obj.data.vertices)
+    shown = [(m, m.show_viewport) for m in obj.modifiers]
+    try:
+        for m, _ in shown:
+            m.show_viewport = False
+        ev = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        if len(ev.data.vertices) != n:
+            return None
+        cur = np.zeros(n * 3, np.float32)
+        nrm = np.zeros(n * 3, np.float32)
+        ev.data.vertices.foreach_get("co", cur)
+        ev.data.vertex_normals.foreach_get("vector", nrm)
+    finally:
+        for m, v in shown:
+            m.show_viewport = v
+    return cur.reshape(n, 3), nrm.reshape(n, 3)
+
+
+# 形の上の唇の縁とみなす、法線の上下の成分の値(上唇, 下唇)。依頼者のモデル(薄い唇)の色分けの絵を見て決めた
+_LIP_CUT = (-0.12, -0.35)
+
+
+def lip_border_shift(pc, nz, dist, up, xmid):
+    """頂点グループの縁から、形の上の唇の縁までの道のり(m)。上唇と下唇で別々に求める。
+    上唇は、鼻の下の肌(前へせり出しながら下がる。法線は上向き)から、赤い唇(奥へ引きながら下がる。法線は下向き)へ
+    変わる所が縁。下唇はその逆で、顎の上のくぼみ(法線は下向き)から、唇のふくらみ(法線は上向き)へ変わる所が縁。
+    口の中央(幅 24 mm)の頂点を、縁からの道のり 1 mm ごとに分け、法線の上下の成分 nz の中央値が境の値をまたぐ道のりを
+    縁とする。pc は今の形の位置、nz は法線の z、dist は {頂点: 縁からの道のり}、up は上唇の印。"""
+    cut_up, cut_lo = _LIP_CUT
+    idx = np.array(list(dist.keys()))
+    dd = np.array([dist[i] for i in idx.tolist()], np.float32)
+    mid = np.abs(pc[idx, 0] - xmid) < 0.012
+    out = []
+    for side in (True, False):
+        sel = mid & (up[idx] == side) & (dd < 0.011)
+        prof = []
+        for k in range(11):
+            b = sel & (dd >= k * 0.001 - 0.0005) & (dd < k * 0.001 + 0.0005)
+            if int(b.sum()) >= 2:
+                prof.append((k * 0.001, float(np.median(nz[idx[b]]))))
+        # 上唇は nz が cut_up より下がる所、下唇は nz が cut_lo より上がる所
+        sign, cut = (-1.0, cut_up) if side else (1.0, cut_lo)
+        s = 0.0
+        if len(prof) >= 3 and sign * (prof[0][1] - cut) < 0:
+            for (d0, v0), (d1, v1) in zip(prof, prof[1:]):
+                if sign * (v1 - cut) >= 0:
+                    s = d0 + (d1 - d0) * (cut - v0) / (v1 - v0 if abs(v1 - v0) > 1e-9 else 1e-9)
+                    break
+        out.append(float(min(max(s, 0.0), 0.009)))
+    return out[0], out[1]
+
+
+def lip_depth(co, lips, edges, shape=None):
     """唇の頂点グループの重み lips(頂点ごと)から、縁で 0.5、奥で 1 の重みを作る。
     co は元の形の頂点の位置、edges は辺の両端の頂点の番号 (m, 2)。唇の頂点が辺でつながっていなければ lips を返す。"""
     import heapq
@@ -111,6 +165,8 @@ def lip_depth(co, lips, edges):
                     stack.append(j)
         rings.append(ring)
     outer = min(rings, key=lambda r: float(co[r, 1].mean()))
+    if shape is not None:                                  # 道のりは今の形の上で測る
+        co = shape[0]
     dist = {i: 0.0 for i in outer}
     heap = [(0.0, i) for i in outer]
     while heap:                                            # 肌との境からの道のり(唇の頂点の中だけを通る)
@@ -126,9 +182,23 @@ def lip_depth(co, lips, edges):
                 heapq.heappush(heap, (nd, j))
     out = np.array(lips, np.float32)
     xmid = float(co[inl, 0].mean())
+    s_up = s_lo = 0.0
+    up = np.zeros(len(lips), bool)
+    if shape is not None:
+        # 上唇か下唇か: 縁からいちばん遠い頂点(口の合わせ目の近く)の高さより上か下か
+        far = [i for i, d in dist.items() if d > 0.8 * max(dist.values())]
+        k = np.polyfit(np.abs(co[far, 0] - xmid), co[far, 2], 2 if len(far) >= 6 else 0)
+        up = co[:, 2] > np.polyval(k, np.abs(co[:, 0] - xmid))
+        s_up, s_lo = lip_border_shift(co, shape[1][:, 2], dist, up, xmid)
     for i, d in dist.items():
         taper = np.sqrt(max(0.06, 1.0 - ((co[i, 0] - xmid) / _LIP_HALF_WIDTH) ** 2))
-        out[i] = lips[i] * (0.5 + 0.5 * min(1.0, d / (_LIP_DEPTH_MM * 0.001 * taper)))
+        s = (s_up if up[i] else s_lo) * taper
+        if s <= 0.0:                                       # 頂点グループの縁のまま(元の作り)
+            out[i] = lips[i] * (0.5 + 0.5 * min(1.0, d / (_LIP_DEPTH_MM * 0.001 * taper)))
+        elif d >= s:
+            out[i] = lips[i] * (0.5 + 0.5 * min(1.0, (d - s) / max(_LIP_DEPTH_MM * 0.001 * taper - s, 0.002)))
+        else:                                              # 形の上の縁の外: 1.5 mm で 0 へ
+            out[i] = lips[i] * 0.5 * max(0.0, 1.0 - (s - d) / 0.0015)
     return out
 
 
@@ -389,9 +459,29 @@ def _write_attr(obj, name, values):
     a.data.foreach_set("value", np.asarray(values, np.float32))
 
 
-def ensure(obj, force=False):
+def fit_lips(obj, fit=True):
+    """唇の重み(skc_lips、skc_lip_upper)だけを作り直す。fit が真なら、縁を今の形に合わせる(lip_border_shift)。
+    MPFB の頂点グループ lips は、形を変えても同じ頂点を指すので、薄い唇の顔では、縁が肌の上へ 5 mm ほどはみ出す。
+    偽なら、頂点グループの縁のまま(元の作り)。頂点グループ lips の無い体では何もしない。返り値は、作り直したか。"""
+    if not is_hm08(obj):
+        return False
+    lips = _group(obj, ("lips",))
+    if lips is None:
+        return False
+    co = _basis(obj).copy()
+    co[:, 2] -= float(co[:, 2].min()) + 0.02414
+    me = obj.data
+    edges = np.zeros(len(me.edges) * 2, np.int32)
+    me.edges.foreach_get("vertices", edges)
+    lips = lip_depth(co, lips, edges.reshape(-1, 2), shape=shape_now(obj) if fit else None)
+    _write(obj, "skc_lips", lips)
+    _write(obj, "skc_lip_upper", lip_upper(co, lips))
+    return True
+
+
+def ensure(obj, force=False, lip_fit=False):
     """場所の頂点グループとしわの向きの属性を用意する。返り値は {名前: 重みのある頂点の数(今あるものは -1)}。
-    hm08 でなければ今あるものだけを返す。"""
+    hm08 でなければ今あるものだけを返す。lip_fit が真なら、唇の縁を今の形に合わせる(fit_lips)。"""
     have = {n: -1 for n in ATTRS if obj.vertex_groups.get(n) is not None}
     if not is_hm08(obj):
         return have
@@ -418,7 +508,7 @@ def ensure(obj, force=False):
     if lips is None:
         lips = _smooth(_blob(co, _LIPS["c"], _LIPS["r"], _LIPS["y"]) * 1.6 - 0.3)
     else:
-        lips = lip_depth(co, lips, edges)
+        lips = lip_depth(co, lips, edges, shape=shape_now(obj) if lip_fit else None)
     ears = _group(obj, ("ears",))
     if ears is None:
         ears = ((np.abs(co[:, 0]) > 0.071) & (co[:, 2] > 1.50) & (co[:, 2] < 1.56) & (co[:, 1] < -0.015)
